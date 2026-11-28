@@ -62,3 +62,14 @@ sealed interface Screen {
     /** Reflowed reading view with read-aloud. */
     data class Reader(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
 }
+
+/** Called on the UI thread. Home stays at the root when it opens a saved document. */
+internal fun MutableList<Screen>.replaceTopIfCurrent(originId: Long, screen: Screen, onRemoved: (Screen) -> Unit) {
+    if (lastOrNull()?.id != originId) return
+    if (size == 1) {
+        add(screen)
+    } else {
+        val removed = set(lastIndex, screen)
+        onRemoved(removed)
+    }
+}

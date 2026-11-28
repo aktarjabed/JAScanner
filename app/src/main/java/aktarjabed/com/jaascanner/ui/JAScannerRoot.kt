@@ -106,7 +106,7 @@ private fun Navigation(app: AppViewModel) {
     val holder = rememberSaveableStateHolder()
     BackHandler(enabled = app.stack.size > 1) { app.pop() }
 
-    val screen = app.stack.last()
+    val screen = app.stack.lastOrNull() ?: return
     val owner = app.ownerFor(screen)
     CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
         key(screen.id) {

@@ -90,6 +90,12 @@ fun HomeScreen(app: AppViewModel) {
     BackHandler(enabled = selectedDocs.isNotEmpty()) { vm.clearSelection() }
     BackHandler(enabled = tab != 0 && selectedDocs.isEmpty()) { tab = 0 }
 
+    LaunchedEffect(vm) {
+        vm.saveResults.collect(isLibraryTab = { tab == 0 }) { id ->
+            app.replaceTopIfCurrent(Screen.Home.id, Screen.Viewer(id))
+        }
+    }
+
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         // The scanner has returned (even if the user cancelled), so allow another scan now.
         scanStarting = false
@@ -98,7 +104,7 @@ fun HomeScreen(app: AppViewModel) {
             if (scan == null) {
                 container.messenger.post("No pages were captured.")
             } else {
-                vm.saveScan(scan) { id -> app.push(Screen.Viewer(id)) }
+                vm.saveScan(scan)
             }
         }
     }
@@ -133,7 +139,7 @@ fun HomeScreen(app: AppViewModel) {
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importPdf(uri) { id -> app.push(Screen.Viewer(id)) }
+        if (uri != null) vm.importPdf(uri)
     }
     val importPdf: () -> Unit = { importLauncher.launch(arrayOf("application/pdf")) }
 
