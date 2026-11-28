@@ -75,6 +75,7 @@ private sealed interface TextMatches {
 class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val documents = container.documents
+    internal val saveResults = LibrarySaveResults()
     private val query = MutableStateFlow("")
     private val filter = MutableStateFlow<LibraryFilter>(LibraryFilter.All)
     private val selection = MutableStateFlow<Set<Long>>(emptySet())
@@ -270,19 +271,19 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settings.setGridView(grid) }
     }
 
-    fun importPdf(uri: Uri, onDone: (Long) -> Unit) {
+    fun importPdf(uri: Uri) {
         viewModelScope.launch {
             val document = documents.importFromUri(uri, null, DocumentEntity.SOURCE_IMPORT)
             if (document == null) {
                 container.messenger.post("That file is not a readable PDF.")
             } else {
                 if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(document.id)
-                onDone(document.id)
+                saveResults.saved(document.id)
             }
         }
     }
 
-    fun saveScan(result: ScanResult, onSaved: (Long) -> Unit) {
+    fun saveScan(result: ScanResult) {
         viewModelScope.launch {
             val name = Formatters.defaultScanName(System.currentTimeMillis())
             // New scans go into the default folder from Settings, if that folder still exists.
@@ -293,7 +294,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
             if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(document.id)
-            onSaved(document.id)
+            saveResults.saved(document.id)
         }
     }
 }

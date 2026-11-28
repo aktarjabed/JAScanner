@@ -16,6 +16,7 @@ import aktarjabed.com.jaascanner.data.DocumentRepository.ImportTooLargeException
 import aktarjabed.com.jaascanner.data.LockGrace
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.ui.nav.Screen
+import aktarjabed.com.jaascanner.ui.nav.replaceTopIfCurrent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -62,14 +63,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun pop() {
         if (stack.size <= 1) return
-        val removed = stack.removeAt(stack.lastIndex)
-        owners.remove(removed.id)?.viewModelStore?.clear()
+        clearOwner(stack.removeAt(stack.lastIndex))
+    }
+
+    private fun clearOwner(screen: Screen) {
+        owners.remove(screen.id)?.viewModelStore?.clear()
     }
 
     /** Pops the current screen and pushes [screen] in its place. */
     fun replaceTop(screen: Screen) {
-        pop()
-        push(screen)
+        stack.lastOrNull()?.let { replaceTopIfCurrent(it.id, screen) }
     }
 
     /**
@@ -77,12 +80,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      *
      * App-scoped save callbacks finish after the user may have left the screen that started the
      * save. Without this check, [replaceTop] would pop whatever is now on top (the Library or a
-     * different document) and destroy it. When the origin is gone, the saved document is still
-     * registered and announced, so the user can open it from the Library.
+     * different document) and destroy it. The saved document is already registered in the Library.
      */
     fun replaceTopIfCurrent(originId: Long, screen: Screen) {
-        if (stack.lastOrNull()?.id != originId) return
-        replaceTop(screen)
+        stack.replaceTopIfCurrent(originId, screen, ::clearOwner)
     }
 
     fun popToHome() {
@@ -195,6 +196,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     override fun onCleared() {
+        // App-scoped saves may still call back after the activity has finished.
+        stack.clear()
         owners.values.forEach { it.viewModelStore.clear() }
         owners.clear()
     }
