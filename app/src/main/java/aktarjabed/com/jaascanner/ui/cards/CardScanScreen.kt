@@ -61,7 +61,6 @@ import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.scan.ScannerLauncher
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.containerViewModel
-import aktarjabed.com.jaascanner.ui.nav.Screen
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -206,7 +205,7 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
                 }
                 item {
                     Button(
-                        onClick = { vm.save(context) { id -> app.replaceTopIfCurrent(screenId, Screen.Viewer(id)) } },
+                        onClick = { vm.save(context, app.navigation.onSaved(screenId)) },
                         enabled = !state.saving && state.sides.any { it.photo != null },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Save as PDF") }

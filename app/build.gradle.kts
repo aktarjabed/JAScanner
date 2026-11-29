@@ -12,6 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "aktarjabed.com.jaascanner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 32
         targetSdk = 36
         versionCode = 2
@@ -86,4 +87,6 @@ dependencies {
     implementation(libs.pdfbox.android)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

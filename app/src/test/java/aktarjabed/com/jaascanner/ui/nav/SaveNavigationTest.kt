@@ -1,11 +1,6 @@
 // FILE: app/src/test/java/aktarjabed/com/jaascanner/ui/nav/SaveNavigationTest.kt
 package aktarjabed.com.jaascanner.ui.nav
 
-import aktarjabed.com.jaascanner.ui.home.LibrarySaveResults
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -13,23 +8,24 @@ class SaveNavigationTest {
     private val stack = mutableListOf<Screen>(Screen.Home)
     private val cleared = mutableListOf<Screen>()
 
+    private val nav = ScreenNavigation(stack, cleared::add)
+
     /** Capture the entry at save time, then invoke the completion after navigating. */
     private fun startSave(origin: Screen): (Long) -> Unit {
-        stack.add(origin)
-        return { documentId ->
-            stack.replaceTopIfCurrent(origin.id, Screen.Viewer(documentId), cleared::add)
-        }
+        nav.push(origin)
+        return nav.onSaved(origin.id)
     }
 
     @Test
     fun leavingEditorForLibraryBeforeSaveFinishesKeepsLibrary() {
-        val finishSave = startSave(Screen.Editor(10))
-        stack.removeAt(stack.lastIndex)
+        val editor = Screen.Editor(10)
+        val finishSave = startSave(editor)
+        nav.pop()
 
         finishSave(11)
 
         assertEquals(listOf(Screen.Home), stack)
-        assertEquals(emptyList<Screen>(), cleared)
+        assertEquals(listOf(editor), cleared)
     }
 
     @Test
@@ -37,7 +33,7 @@ class SaveNavigationTest {
         val pages = Screen.Pages(10)
         val otherViewer = Screen.Viewer(20)
         val finishSave = startSave(pages)
-        stack.add(otherViewer)
+        nav.push(otherViewer)
 
         finishSave(11)
 
@@ -47,22 +43,23 @@ class SaveNavigationTest {
 
     @Test
     fun reopeningTheSameDocumentDoesNotGiveTheNewEditorTheOldSave() {
-        val finishSave = startSave(Screen.Editor(10))
-        stack.removeAt(stack.lastIndex)
+        val editor = Screen.Editor(10)
+        val finishSave = startSave(editor)
+        nav.pop()
         val reopened = Screen.Editor(10)
-        stack.add(reopened)
+        nav.push(reopened)
 
         finishSave(11)
 
         assertEquals(listOf(Screen.Home, reopened), stack)
-        assertEquals(emptyList<Screen>(), cleared)
+        assertEquals(listOf(editor), cleared)
     }
 
     @Test
     fun currentCardSaveOpensItsViewerOnceAndClearsOnlyTheCardOwner() {
         val previous = Screen.Viewer(10)
         val cards = Screen.Cards()
-        stack.add(previous)
+        nav.push(previous)
         val finishSave = startSave(cards)
 
         finishSave(20)
@@ -77,7 +74,7 @@ class SaveNavigationTest {
     @Test
     fun cameraSaveAfterHostTeardownCannotRecreateTheStack() {
         val finishSave = startSave(Screen.CameraScan())
-        stack.clear()
+        nav.clear()
 
         finishSave(11)
 
@@ -88,34 +85,78 @@ class SaveNavigationTest {
     @Test
     fun libraryResultKeepsTheRootAndCannotCoverAnOpenDocument() {
         val first = Screen.Viewer(10)
-        stack.replaceTopIfCurrent(Screen.Home.id, first, cleared::add)
-        stack.replaceTopIfCurrent(Screen.Home.id, Screen.Viewer(20), cleared::add)
+        nav.replaceTopIfCurrent(Screen.Home.id, first)
+        nav.replaceTopIfCurrent(Screen.Home.id, Screen.Viewer(20))
 
         assertEquals(listOf(Screen.Home, first), stack)
         assertEquals(emptyList<Screen>(), cleared)
     }
 
     @Test
-    fun libraryOpensOnlyLiveResultsFromTheSelectedTab() = runBlocking {
-        val results = LibrarySaveResults()
-        val opened = mutableListOf<Long>()
-        var librarySelected = true
-        fun showHome() = launch(start = CoroutineStart.UNDISPATCHED) {
-            results.collect(isLibraryTab = { librarySelected }, open = opened::add)
-        }
+    fun leavingAndReturningToLibraryBeforeTheSaveFinishesKeepsLibrary() {
+        val finishSave = nav.onSaved(Screen.Home.id)
+        val viewer = Screen.Viewer(17)
+        nav.push(viewer)
+        nav.pop()
 
-        val home = showHome()
-        results.saved(10)
-        librarySelected = false
-        results.saved(20)
-        home.cancelAndJoin()
-        results.saved(30)
+        finishSave(20)
 
-        librarySelected = true
-        val returnedHome = showHome()
-        results.saved(40)
-        returnedHome.cancelAndJoin()
+        assertEquals(listOf(Screen.Home), stack)
+        assertEquals(listOf(viewer), cleared)
+    }
 
-        assertEquals(listOf(10L, 40L), opened)
+    @Test
+    fun libraryTabRoundTripInvalidatesOnlyThePreviousSave() {
+        val oldSave = nav.onSaved(Screen.Home.id)
+        nav.leaveVisit() // Library to Settings
+        nav.leaveVisit() // Settings to Library
+        val newSave = nav.onSaved(Screen.Home.id)
+
+        oldSave(20)
+        assertEquals(listOf(Screen.Home), stack)
+        newSave(30)
+
+        assertEquals(30L, (stack.last() as Screen.Viewer).documentId)
+        assertEquals(emptyList<Screen>(), cleared)
+    }
+
+    @Test
+    fun editorSaveCannotNavigateAfterLockAndUnlock() {
+        val editor = Screen.Editor(10)
+        val finishSave = startSave(editor)
+        nav.leaveVisit() // Lock covers the editor without changing its stack entry.
+
+        finishSave(20)
+
+        assertEquals(listOf(Screen.Home, editor), stack)
+        assertEquals(emptyList<Screen>(), cleared)
+    }
+
+    @Test
+    fun externalImportCannotCoverAnotherDocumentOpenedWhileCopying() {
+        val finishImport = nav.onExternalImport()
+        val viewer = Screen.Viewer(20)
+        nav.push(viewer)
+
+        finishImport(30)
+
+        assertEquals(listOf(Screen.Home, viewer), stack)
+        assertEquals(emptyList<Screen>(), cleared)
+    }
+
+    @Test
+    fun latestExternalOpenPreservesBackHistoryAndSupersedesTheOlderRequest() {
+        val previous = Screen.Viewer(10)
+        nav.push(previous)
+        val older = nav.onExternalImport()
+        val latest = nav.onExternalImport()
+
+        older(20)
+        assertEquals(listOf(Screen.Home, previous), stack)
+        latest(30)
+        assertEquals(30L, (stack.last() as Screen.Viewer).documentId)
+        assertEquals(emptyList<Screen>(), cleared)
+        nav.pop()
+        assertEquals(listOf(Screen.Home, previous), stack)
     }
 }

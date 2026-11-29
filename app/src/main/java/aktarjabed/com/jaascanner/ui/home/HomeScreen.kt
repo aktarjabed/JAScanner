@@ -53,6 +53,7 @@ import aktarjabed.com.jaascanner.data.db.FolderEntity
 import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.scan.ScannerLauncher
 import aktarjabed.com.jaascanner.ui.AppViewModel
+import aktarjabed.com.jaascanner.ui.LockState
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.TextInputDialog
 import aktarjabed.com.jaascanner.ui.containerViewModel
@@ -87,14 +88,18 @@ fun HomeScreen(app: AppViewModel) {
     val selectedDocs = state.documents.filter { it.id in state.selection }
     val selectedIds = selectedDocs.map { it.id }
 
-    BackHandler(enabled = selectedDocs.isNotEmpty()) { vm.clearSelection() }
-    BackHandler(enabled = tab != 0 && selectedDocs.isEmpty()) { tab = 0 }
-
-    LaunchedEffect(vm) {
-        vm.saveResults.collect(isLibraryTab = { tab == 0 }) { id ->
-            app.replaceTopIfCurrent(Screen.Home.id, Screen.Viewer(id))
-        }
+    fun selectTab(index: Int) {
+        if (tab == index) return
+        app.navigation.leaveVisit()
+        tab = index
     }
+
+    // Activity results can arrive after the user has left the Library tab.
+    fun onLibrarySaved(): ((Long) -> Unit)? =
+        if (tab == 0 && app.lockState == LockState.Unlocked) app.navigation.onSaved(Screen.Home.id) else null
+
+    BackHandler(enabled = selectedDocs.isNotEmpty()) { vm.clearSelection() }
+    BackHandler(enabled = tab != 0 && selectedDocs.isEmpty()) { selectTab(0) }
 
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         // The scanner has returned (even if the user cancelled), so allow another scan now.
@@ -104,7 +109,7 @@ fun HomeScreen(app: AppViewModel) {
             if (scan == null) {
                 container.messenger.post("No pages were captured.")
             } else {
-                vm.saveScan(scan)
+                vm.saveScan(scan, onLibrarySaved())
             }
         }
     }
@@ -139,14 +144,14 @@ fun HomeScreen(app: AppViewModel) {
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importPdf(uri)
+        if (uri != null) vm.importPdf(uri, onLibrarySaved())
     }
     val importPdf: () -> Unit = { importLauncher.launch(arrayOf("application/pdf")) }
 
     LaunchedEffect(app.pendingScan) {
         if (app.pendingScan) {
             app.consumeScanRequest()
-            tab = 0
+            selectTab(0)
             startScan()
         }
     }
@@ -258,19 +263,19 @@ fun HomeScreen(app: AppViewModel) {
             NavigationBar {
                 NavigationBarItem(
                     selected = tab == 0,
-                    onClick = { tab = 0 },
+                    onClick = { selectTab(0) },
                     icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                     label = { Text("Library") },
                 )
                 NavigationBarItem(
                     selected = tab == 1,
-                    onClick = { tab = 1 },
+                    onClick = { selectTab(1) },
                     icon = { Icon(Icons.Filled.Build, contentDescription = null) },
                     label = { Text("Tools") },
                 )
                 NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2 },
+                    onClick = { selectTab(2) },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                     label = { Text("Settings") },
                 )

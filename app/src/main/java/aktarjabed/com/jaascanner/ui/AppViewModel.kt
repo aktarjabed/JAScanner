@@ -16,7 +16,7 @@ import aktarjabed.com.jaascanner.data.DocumentRepository.ImportTooLargeException
 import aktarjabed.com.jaascanner.data.LockGrace
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.ui.nav.Screen
-import aktarjabed.com.jaascanner.ui.nav.replaceTopIfCurrent
+import aktarjabed.com.jaascanner.ui.nav.ScreenNavigation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -31,7 +31,8 @@ enum class LockState { Checking, Locked, Unlocked }
 /** Holds the back stack, the app-lock state and requests that arrive from outside (intents). */
 class AppViewModel(private val container: AppContainer) : ViewModel() {
 
-    val stack = mutableStateListOf<Screen>(Screen.Home)
+    internal val navigation = ScreenNavigation(mutableStateListOf<Screen>(Screen.Home), ::clearOwner)
+    val stack: List<Screen> get() = navigation.stack
 
     var lockState by mutableStateOf(LockState.Checking)
         private set
@@ -57,14 +58,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun ownerFor(screen: Screen): ScreenOwner = owners.getOrPut(screen.id) { ScreenOwner() }
 
-    fun push(screen: Screen) {
-        stack.add(screen)
-    }
+    fun push(screen: Screen) = navigation.push(screen)
 
-    fun pop() {
-        if (stack.size <= 1) return
-        clearOwner(stack.removeAt(stack.lastIndex))
-    }
+    fun pop() = navigation.pop()
 
     private fun clearOwner(screen: Screen) {
         owners.remove(screen.id)?.viewModelStore?.clear()
@@ -75,16 +71,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         stack.lastOrNull()?.let { replaceTopIfCurrent(it.id, screen) }
     }
 
-    /**
-     * Replaces the top screen with [screen], but only when [originId] is still on top.
-     *
-     * App-scoped save callbacks finish after the user may have left the screen that started the
-     * save. Without this check, [replaceTop] would pop whatever is now on top (the Library or a
-     * different document) and destroy it. The saved document is already registered in the Library.
-     */
-    fun replaceTopIfCurrent(originId: Long, screen: Screen) {
-        stack.replaceTopIfCurrent(originId, screen, ::clearOwner)
-    }
+    fun replaceTopIfCurrent(originId: Long, screen: Screen) = navigation.replaceTopIfCurrent(originId, screen)
 
     fun popToHome() {
         while (stack.size > 1) pop()
@@ -105,6 +92,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun importExternal(uris: List<Uri>) {
+        val openImported = navigation.onExternalImport()
         viewModelScope.launch {
             var imported = 0
             var unreadable = 0
@@ -136,7 +124,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             if (unreadable > 0) parts += "$unreadable file(s) could not be read as PDFs."
             if (tooLarge > 0) parts += "$tooLarge file(s) were over the 200 MB import limit."
             if (parts.isNotEmpty()) container.messenger.post(parts.joinToString(" "))
-            if (imported == 1) firstImportedId?.let { push(Screen.Viewer(it)) }
+            if (imported == 1) firstImportedId?.let(openImported)
         }
     }
 
@@ -172,7 +160,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         if (!lockEnabled) {
             lockState = LockState.Unlocked
         } else if (lockState == LockState.Checking) {
-            lockState = LockState.Locked
+            lock()
         }
         drainPendingImports()
     }
@@ -180,14 +168,19 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun onActivityStopped() {
         stoppedAtMs = SystemClock.elapsedRealtime()
         // "Immediately" has no grace window: lock as soon as the app leaves the foreground.
-        if (lockEnabled && lockGraceMs == 0L) lockState = LockState.Locked
+        if (lockEnabled && lockGraceMs == 0L) lock()
     }
 
     fun onActivityStarted() {
         val away = SystemClock.elapsedRealtime() - stoppedAtMs
         if (lockEnabled && lockState == LockState.Unlocked && stoppedAtMs != 0L && lockGraceMs > 0L && away >= lockGraceMs) {
-            lockState = LockState.Locked
+            lock()
         }
+    }
+
+    private fun lock() {
+        if (lockState != LockState.Locked) navigation.leaveVisit()
+        lockState = LockState.Locked
     }
 
     fun unlock() {
@@ -197,7 +190,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     override fun onCleared() {
         // App-scoped saves may still call back after the activity has finished.
-        stack.clear()
+        navigation.clear()
         owners.values.forEach { it.viewModelStore.clear() }
         owners.clear()
     }
