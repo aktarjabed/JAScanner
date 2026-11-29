@@ -187,11 +187,7 @@ fun CameraScanScreen(app: AppViewModel, screenId: Long) {
     }
 
     val finish: () -> Unit = {
-        vm.save(context) { id ->
-            // The save finishes after the user may have left this screen; only replace the top
-            // screen when this camera screen is still the one showing.
-            app.replaceTopIfCurrent(screenId, Screen.Viewer(id))
-        }
+        vm.save(context, app.navigation.onSaved(screenId))
     }
     val canFinish = vm.pageCount > 0 && !vm.saving && !capturing
 

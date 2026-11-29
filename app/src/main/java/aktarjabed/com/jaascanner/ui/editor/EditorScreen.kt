@@ -87,7 +87,6 @@ import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.PageView
 import aktarjabed.com.jaascanner.ui.components.pinchToZoom
 import aktarjabed.com.jaascanner.ui.containerViewModel
-import aktarjabed.com.jaascanner.ui.nav.Screen
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -145,7 +144,7 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                     TextButton(onClick = vm::undo, enabled = state.marks.isNotEmpty()) { Text("Undo") }
                     TextButton(onClick = vm::redo, enabled = state.undone.isNotEmpty()) { Text("Redo") }
                     TextButton(
-                        onClick = { vm.save { newId -> app.replaceTopIfCurrent(screenId, Screen.Viewer(newId)) } },
+                        onClick = { vm.save(app.navigation.onSaved(screenId)) },
                         enabled = state.marks.isNotEmpty() && !state.saving,
                     ) { Text("Save") }
                 },

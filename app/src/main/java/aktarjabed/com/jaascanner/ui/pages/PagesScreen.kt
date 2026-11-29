@@ -73,7 +73,6 @@ import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.TextInputDialog
 import aktarjabed.com.jaascanner.ui.containerViewModel
-import aktarjabed.com.jaascanner.ui.nav.Screen
 import kotlinx.coroutines.launch
 
 private const val THUMB_PX = 260
@@ -135,7 +134,7 @@ fun PagesScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                         Text(if (allSelected) "None" else "All")
                     }
                     TextButton(
-                        onClick = { vm.save { newId -> app.replaceTopIfCurrent(screenId, Screen.Viewer(newId)) } },
+                        onClick = { vm.save(app.navigation.onSaved(screenId)) },
                         enabled = state.changed && !state.saving,
                     ) { Text("Save") }
                 },

@@ -75,7 +75,7 @@ if ! java -cp "$COMPILER_CP" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/TextRunBuilder.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/MarkGeometry.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/ui/nav/Screen.kt" \
-  "$R/main/java/aktarjabed/com/jaascanner/ui/home/LibrarySaveResults.kt" \
+  "$R/main/java/aktarjabed/com/jaascanner/ui/nav/ScreenNavigation.kt" \
   "$HERE/ktest_stub/Stub.kt" "$HERE/ktest_stub/Stub2.kt" \
   "$HERE/ktest_stub/MarkStubs.kt" "$HERE/ktest_stub/BitmapStub.kt" \
   $(find "$R/test" -name "*.kt") >"$COMPILE_LOG" 2>&1
