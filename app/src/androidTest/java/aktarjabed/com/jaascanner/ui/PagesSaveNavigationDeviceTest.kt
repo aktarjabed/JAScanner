@@ -33,9 +33,12 @@ class PagesSaveNavigationDeviceTest {
         val file = repo.newOutputFile()
         val host = ScreenOwner()
         try {
-            PdfDocument().use { pdf ->
+            val pdf = PdfDocument()
+            try {
                 pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(128, 128, 1).create()))
                 file.outputStream().use(pdf::writeTo)
+            } finally {
+                pdf.close()
             }
             val original = repo.registerOutput(file, name, DocumentEntity.SOURCE_IMPORT)
             val viewer = Screen.Viewer(original.id)
