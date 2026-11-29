@@ -7,6 +7,12 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 - **minSdk:** 32 (Android 12L) · **compileSdk:** 37 · **targetSdk:** 36
 - **Language:** Kotlin 2.4.0 (AGP 9.4.0 built-in Kotlin, Compose compiler plugin, KSP for Room)
 
+## Debug APK
+
+Version **1.0.2** (build **3**) requires Android 12L (API 32) or newer. If you leave the editor, page organiser, ID card scan or built-in camera while a save finishes, the PDF is stored in your library and the screen you chose stays open. [Published debug APKs](https://github.com/aktarjabed/JAScanner/releases)
+
+The 1.0.2 debug APK uses a different signing key from the published 1.0.1 APK. Android cannot install it over that version. To keep your existing library, leave 1.0.1 installed and try 1.0.2 on another device. If you choose to switch on the same device, use **Save a copy** for every PDF you want to keep and verify those copies outside JAScanner before uninstalling. Uninstalling clears the app’s private files and settings.
+
 ## What it does
 
 | Area | Features |
@@ -33,17 +39,17 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 
 - JAScanner declares exactly one runtime permission: **Camera**. It is asked for only when you open the built-in camera fallback, never at launch and never in the background. The normal scan button uses Google's own scanner, which asks for camera access itself. There is **no storage permission** (the system photo/file picker is used instead) and JAScanner's own code opens **no internet connection** and uploads nothing. The merged manifest still contains `INTERNET`, declared by ML Kit's **datatransport** telemetry library that ships with Google's document scanner, and `ACCESS_NETWORK_STATE`, declared by that library and by AndroidX Media3 (used for CameraX video). `AndroidManifest.xml` explains each of these, and it explicitly removes the Advertising ID permission (`tools:node="remove"` on `com.google.android.gms.permission.AD_ID`) in case a Play-services library tries to merge it in, since JAScanner has no ads or analytics to attribute. The same explanation, in plain language, is in the app under Settings > Privacy & permissions.
 - No ads, no accounts, no in-app purchases, and no analytics code of its own.
-- **Google's ML Kit telemetry is real and is on by default.** ML Kit's `datatransport` uploader (CCT) ships with the document scanner, registers its backend in the merged manifest (``backend:com.google.android.datatransport.cct.CctBackendFactory``), starts ML Kit's component runtime at app start (`MlKitInitProvider`), and ML Kit's bundled logging options have firelog enabled; each logged event is queued as `Event.ofTelemetry` and uploaded to `firebaselogging.googleapis.com` by a JobScheduler job. Google's [ML Kit terms](https://developers.google.com/ml-kit/terms) and [data disclosure](https://developers.google.com/ml-kit/android-data-disclosure) describe the payload as device and app information, per-installation identifiers, performance metrics, event types and error codes; Google states that images, video and text inputs and their outputs stay on-device. Neither document offers an opt-out, and no opt-out flag was found in the bundled ML Kit classes. This comes from reading the merged manifest and the library bytecode; it has not been observed on a device or emulator (see below).
+- **Google's ML Kit telemetry is real and is on by default.** ML Kit's `datatransport` uploader (CCT) ships with the document scanner, registers its backend in the merged manifest (``backend:com.google.android.datatransport.cct.CctBackendFactory``), starts ML Kit's component runtime at app start (`MlKitInitProvider`), and ML Kit's bundled logging options have firelog enabled; each logged event is queued as `Event.ofTelemetry` and uploaded to `firebaselogging.googleapis.com` by a JobScheduler job. Google's [ML Kit terms](https://developers.google.com/ml-kit/terms) and [data disclosure](https://developers.google.com/ml-kit/android-data-disclosure) describe the payload as device and app information, per-installation identifiers, performance metrics, event types and error codes; Google states that images, video and text inputs and their outputs stay on-device. Neither document offers an opt-out, and no opt-out flag was found in the bundled ML Kit classes. This comes from reading the merged manifest and the library bytecode; network traffic from the uploader has not been measured on a device or emulator.
 - Files stay in the app's private storage until you share or save them. Nothing is uploaded by JAScanner.
 - When App lock is on, Settings > Privacy & permissions has a "Lock after being away for" choice: immediately, 30 seconds, 1 minute or 5 minutes. A PDF shared to JAScanner while it is locked is queued, never imported, and is opened only after you unlock.
 - Scanning and the barcode scanner normally come from **Google Play services** (on-device modules that Play services may download on first use); text recognition uses ML Kit. Those Google components follow Google's own privacy practices, which this project cannot change. On a phone without Google Play services, document scanning falls back to JAScanner's built-in camera; that fallback takes an ordinary photo and applies the Enhanced filter, without Google's edge detection or perspective correction. OCR and barcode scanning still need the Google modules, while importing and editing PDFs work without them.
 
-## Open it
+## Build from source
 
 1. Install **Android Studio Quail 4 (2026.1.4) or newer** with JDK 17.
 2. *File > Open* the `JAScanner` folder. Android Studio downloads Gradle 9.6.0 from `gradle/wrapper/gradle-wrapper.properties` and syncs; the Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) is included.
-3. Run on a device or emulator with Android 12L (API 32) or newer and Google Play services.
-4. Unit tests (plain JVM): `./gradlew :app:testDebugUnitTest`.
+3. From the repository root, run `./gradlew :app:testDebugUnitTest :app:assembleDebug`. The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+4. To install over USB on an Android 12L or newer device with debugging enabled, run `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Android requires matching signing keys for an in-place update.
 
 ### Free Termux build (no Android Studio)
 
@@ -55,25 +61,29 @@ repository (`$PREFIX` and `~/android-sdk`) and the script can be run again safel
 
 ```sh
 bash dev-tools/setup-termux.sh
-cd JAScanner-repo
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. To install it on the same phone, open that file from **Files → Downloads** (copy it there first if needed). If `termux-open` shows a parsing error, use the Files app instead; some Android builds reject install intents launched from Termux.
+To install the APK on the same phone, copy it to **Downloads** and open it with the **Files** app.
 
-## Honest status
+## Validation
 
-This project was originally **written but not compiled** in the environment that generated it (the sandbox could not reach Maven or Google's repositories). It has since been compiled on an aarch64 Termux device: `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug` both succeed (**116 JVM tests, 0 failures**, debug APK at `app/build/outputs/apk/debug/app-debug.apk`), after fixing a handful of first-sync API mismatches. It has still never been run on a phone; `PLAN.md` section 7 lists the riskiest spots for device testing.
+| Check | Result for the 1.0.2 debug build |
+| --- | --- |
+| JVM unit tests | 127 passed, 0 failed, 0 skipped. Includes navigation coverage for leaving during a save and returning to the same destination. |
+| Android lint | 0 errors, 18 warnings. |
+| Pages save on an Android 12L emulator | 1 passed. The test leaves Pages before the save callback runs, checks that the original viewer stays open, and reopens the saved two-page copy. |
+| APK | Android’s `apksigner verify` accepted the signature. The manifest declares version 1.0.2, version code 3 and minimum API 32. |
+| SHA-256 of `JAScanner-1.0.2-debug.apk` | `ca54b7caca8743eb6011ebefa5d1b6ea84d3f675055714ec8e0cd4b884850c5c` |
 
-## Testing status
+To repeat the Pages regression with a connected emulator or device, run this from the repository root:
 
-See `AUDIT.md`: the pure logic (116 unit tests in this checkout) and the PDF code (on real PDFs, including a 500-page file) were run; the Android parts were not.
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=aktarjabed.com.jaascanner.ui.PagesSaveNavigationDeviceTest
+```
 
-A further multi-agent audit after the source was imported to GitHub filed 26 issues. `FIX_PLAN.md` and [issue #1](https://github.com/aktarjabed/JAScanner/issues/1) are the roadmap for fixing them; Gradle sync and debug builds now work on Termux, but a device test is still outstanding.
-
-Round 5 was a dedicated bug and robustness sweep of the whole codebase (not tied to one feature): five parallel reviews, one per area, each looking specifically for resource leaks, off-by-one errors, unhandled exceptions, mutation bugs and coroutine-cancellation bugs, followed by an independent re-check of every fix against the real code. 16 confirmed issues were fixed — crashes on malformed input, a search bug that could freeze the whole Library screen, several storage leaks, stale dialog text, and about a dozen places where leaving a screen mid-action was mistaken for a real error. See `AUDIT.md` section 6 for the full list, including what was checked and found to already be correct. The code now compiles as a whole and the pure-Kotlin fixes are covered by the 116-test JVM suite; the Android-side fixes have still not been exercised on a phone, so they remain independently re-checked reading rather than device-proven.
-
-`COMPARISON.md` sets JAScanner against the public listings of Adobe Acrobat Reader and Document Scanner – PDF Creator, feature by feature, and says where JAScanner is ahead, level, behind or missing.
+Physical-phone validation of camera capture, Google Play services and OCR remains open. The [audit](AUDIT.md) records earlier PDF checks, including a 500-page file, and the fixes from the robustness review. The [fix plan](FIX_PLAN.md) and [tracking issue](https://github.com/aktarjabed/JAScanner/issues/1) cover remaining work. The [feature comparison](COMPARISON.md) covers Adobe Acrobat Reader and Document Scanner – PDF Creator.
 
 ## Known limits
 
