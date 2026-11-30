@@ -23,10 +23,9 @@ a phone test.
   — the main class is Kotlin's generated name for a driver's top-level `main`, i.e. the file name
   with `Kt` appended (`TextLayerTest.kt` → `TextLayerTestKt`).
 - `run_unit.sh` — compiles `core/` (minus the two Android-only files), the pure
-  `pdf/Shapes.kt`, `pdf/TextRunBuilder.kt` and `pdf/MarkGeometry.kt`, and every unit test under
+  `pdf/Shapes.kt`, `pdf/TextRunBuilder.kt` and `pdf/MarkGeometry.kt`, and the host-only unit tests under
   `app/src/test` with a plain Kotlin compiler, then runs them under JUnit 4. This is the script
-  that reproduces the **116 tests** reported in `AUDIT.md` and `README.md`. It does not need
-  PDFBox or an Android emulator.
+  for the standalone suite. The Gradle suite also runs SettingsReadTest and LibraryActionTest against the application classes. The desktop suite needs neither PDFBox nor an Android emulator.
 - `make_fixtures.py` — generates the PDF fixtures the drivers expect (`book.pdf`, `rot.pdf`,
   `scan.pdf`, `scan_boxes.tsv`, `photos.pdf`, and `big500.pdf` with `--big`) using only the
   Python standard library. Run `python3 make_fixtures.py` from this folder (or pass an output

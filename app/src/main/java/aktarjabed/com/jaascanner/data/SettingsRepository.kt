@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/data/SettingsRepository.kt
 package aktarjabed.com.jaascanner.data
 
 import android.content.Context
@@ -167,11 +168,7 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(Keys.ED_RECENT)
     }
 
-    val settings: Flow<AppSettings> = context.settingsDataStore.data
-        .catch { error ->
-            if (error is CancellationException) throw error
-            emit(emptyPreferences())
-        }
+    val settingsReads: Flow<AppSettings?> = context.settingsDataStore.data
         .map { prefs ->
             val d = AppSettings()
             AppSettings(
@@ -190,6 +187,12 @@ class SettingsRepository(private val context: Context) {
                 defaultFolderId = prefs[Keys.DEFAULT_FOLDER],
             )
         }
+        .reportReadFailure()
+
+    // Non-UI consumers can continue with conservative settings while the root offers Retry.
+    val settings: Flow<AppSettings> = settingsReads.map {
+        it ?: AppSettings(appLock = true, blockScreenshots = true, lockGrace = LockGrace.Immediately, autoOcr = false)
+    }
 
     suspend fun setThemeMode(value: ThemeMode) = edit { it[Keys.THEME] = value.name }
 
@@ -223,3 +226,10 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { block(it) }
     }
 }
+
+/** An empty, successfully read store gets first-run defaults. An unreadable store has no value. */
+internal fun Flow<AppSettings>.reportReadFailure(): Flow<AppSettings?> =
+    map<AppSettings, AppSettings?> { it }.catch { error ->
+        if (error is CancellationException || error !is Exception) throw error
+        emit(null)
+    }

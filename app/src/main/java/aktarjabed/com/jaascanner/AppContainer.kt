@@ -1,9 +1,11 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/AppContainer.kt
 package aktarjabed.com.jaascanner
 
 import android.content.Context
 import aktarjabed.com.jaascanner.core.Messenger
 import aktarjabed.com.jaascanner.data.DocumentRepository
 import aktarjabed.com.jaascanner.data.SettingsRepository
+import aktarjabed.com.jaascanner.data.ShareFiles
 import aktarjabed.com.jaascanner.data.SignatureStore
 import aktarjabed.com.jaascanner.data.db.AppDatabase
 import aktarjabed.com.jaascanner.ocr.OcrEngine
@@ -31,8 +33,7 @@ class AppContainer(context: Context) {
     val thumbnails = ThumbnailLoader()
 
     init {
-        // Files staged for sharing are only needed briefly; start each process with a clean folder.
-        appScope.launch(Dispatchers.IO) { File(context.cacheDir, "share").deleteRecursively() }
+        appScope.launch(Dispatchers.IO) { ShareFiles.removeExpired(File(context.cacheDir, "share")) }
     }
 }
 

@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/AppViewModel.kt
 package aktarjabed.com.jaascanner.ui
 
 import android.net.Uri
@@ -26,7 +27,7 @@ class ScreenOwner : ViewModelStoreOwner {
     override val viewModelStore: ViewModelStore = ViewModelStore()
 }
 
-enum class LockState { Checking, Locked, Unlocked }
+enum class LockState { Checking, SettingsUnavailable, Locked, Unlocked }
 
 /** Holds the back stack, the app-lock state and requests that arrive from outside (intents). */
 class AppViewModel(private val container: AppContainer) : ViewModel() {
@@ -55,6 +56,33 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      * is copied into the library until [lockState] is [LockState.Unlocked].
      */
     private val pendingExternalUris = mutableListOf<Uri>()
+
+    var settings by mutableStateOf<AppSettings?>(null)
+        private set
+
+    init {
+        observeSettings()
+    }
+
+    private fun observeSettings() {
+        viewModelScope.launch {
+            container.settings.settingsReads.collect { value ->
+                settings = value
+                if (value == null) {
+                    navigation.leaveVisit()
+                    lockState = LockState.SettingsUnavailable
+                } else {
+                    onSettingsLoaded(value)
+                }
+            }
+        }
+    }
+
+    fun retrySettings() {
+        if (lockState != LockState.SettingsUnavailable) return
+        lockState = LockState.Checking
+        observeSettings()
+    }
 
     fun ownerFor(screen: Screen): ScreenOwner = owners.getOrPut(screen.id) { ScreenOwner() }
 
@@ -154,7 +182,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     // --- App lock --------------------------------------------------------------------------
 
-    fun onSettingsLoaded(settings: AppSettings) {
+    private fun onSettingsLoaded(settings: AppSettings) {
         lockEnabled = settings.appLock
         lockGraceMs = settings.lockGrace.milliseconds
         if (!lockEnabled) {
@@ -168,7 +196,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun onActivityStopped() {
         stoppedAtMs = SystemClock.elapsedRealtime()
         // "Immediately" has no grace window: lock as soon as the app leaves the foreground.
-        if (lockEnabled && lockGraceMs == 0L) lock()
+        if (lockState == LockState.Unlocked && lockEnabled && lockGraceMs == 0L) lock()
     }
 
     fun onActivityStarted() {
@@ -184,6 +212,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun unlock() {
+        if (lockState != LockState.Locked || settings?.appLock != true) return
         lockState = LockState.Unlocked
         drainPendingImports()
     }

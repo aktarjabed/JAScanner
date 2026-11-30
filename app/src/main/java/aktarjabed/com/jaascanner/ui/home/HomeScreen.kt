@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/home/HomeScreen.kt
 package aktarjabed.com.jaascanner.ui.home
 
 import android.app.Activity
@@ -81,8 +82,8 @@ fun HomeScreen(app: AppViewModel) {
     var overflow by remember { mutableStateOf(false) }
     var inputNonce by rememberSaveable { mutableIntStateOf(0) }
     var scanMenu by remember { mutableStateOf(false) }
-    // Saved so the guard survives an activity recreation while the scanner is open.
-    var scanStarting by rememberSaveable { mutableStateOf(false) }
+    var preparingScanner by remember { mutableStateOf(false) }
+    var scannerOpen by rememberSaveable { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
 
     val selectedDocs = state.documents.filter { it.id in state.selection }
@@ -91,6 +92,7 @@ fun HomeScreen(app: AppViewModel) {
     fun selectTab(index: Int) {
         if (tab == index) return
         app.navigation.leaveVisit()
+        vm.clearSelection()
         tab = index
     }
 
@@ -98,12 +100,12 @@ fun HomeScreen(app: AppViewModel) {
     fun onLibrarySaved(): ((Long) -> Unit)? =
         if (tab == 0 && app.lockState == LockState.Unlocked) app.navigation.onSaved(Screen.Home.id) else null
 
-    BackHandler(enabled = selectedDocs.isNotEmpty()) { vm.clearSelection() }
-    BackHandler(enabled = tab != 0 && selectedDocs.isEmpty()) { selectTab(0) }
+    BackHandler(enabled = tab == 0 && selectedDocs.isNotEmpty()) { vm.clearSelection() }
+    BackHandler(enabled = tab != 0) { selectTab(0) }
 
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         // The scanner has returned (even if the user cancelled), so allow another scan now.
-        scanStarting = false
+        scannerOpen = false
         if (result.resultCode == Activity.RESULT_OK) {
             val scan = ScannerLauncher.parseResult(result.data)
             if (scan == null) {
@@ -119,25 +121,27 @@ fun HomeScreen(app: AppViewModel) {
         // Guards a fast double-tap on the scan button: without this, a second tap before the
         // scanner's IntentSender comes back could launch scanLauncher twice, which can throw on
         // some OEMs ("StartIntentSenderForResult can only be used once").
-        if (activity != null && !scanStarting) {
-            scanStarting = true
+        if (activity != null && !preparingScanner && !scannerOpen) {
+            preparingScanner = true
+            val stillOnLibrary = app.navigation.isCurrentVisit(Screen.Home.id)
             scope.launch {
                 try {
                     val settings = container.settings.settings.first()
                     val sender = ScannerLauncher.startIntentSender(activity, settings)
+                    if (!stillOnLibrary()) return@launch
+                    scannerOpen = true
                     scanLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                    // Keep the guard set until the result callback runs. Clearing it here would
-                    // reopen the window a second tap could use while the scanner is still open.
                 } catch (error: CancellationException) {
-                    // The scanner was never launched if the scope died during the settings read.
-                    scanStarting = false
                     throw error
                 } catch (error: Exception) {
-                    scanStarting = false
+                    scannerOpen = false
+                    if (!stillOnLibrary()) return@launch
                     // Google's scanner is a Play services module and is missing on some phones
                     // (and out of date on others). The built-in camera is the fallback.
                     container.messenger.post("Google's scanner is not available. Opening this phone's camera instead.")
                     app.push(Screen.CameraScan())
+                } finally {
+                    preparingScanner = false
                 }
             }
         }

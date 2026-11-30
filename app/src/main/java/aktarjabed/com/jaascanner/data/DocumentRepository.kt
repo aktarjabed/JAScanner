@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/data/DocumentRepository.kt
 package aktarjabed.com.jaascanner.data
 
 import android.content.Context
@@ -38,6 +39,7 @@ class DocumentRepository(
     /** Serialises operations that swap a PDF file and its database row. */
     private val contentMutex = Mutex()
 
+    val totals = documentDao.observeTotals()
     val summaries: Flow<List<DocumentSummary>> = documentDao.observeSummaries()
     val folders: Flow<List<FolderEntity>> = folderDao.observeAll()
 

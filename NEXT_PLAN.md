@@ -10,13 +10,13 @@ This section supersedes the ordering in section 4 below and the phase order in `
 
 ### P0 - blocks everything
 
-1. **One run of `PLAN.md` section 7 on a real phone.** No fix in #5-#26, no UI claim in `README.md` and no round-4/5/6 statement has ever executed on Android; 116 JVM tests and two Gradle builds are the whole evidence base. This is also the only way to close the tracker. Exit: the debug APK, installed from **Files → Downloads** (Termux cannot `pm install`), taken through section 7 once on a phone with Google Play services, with every failure filed as an issue.
+1. **One run of `PLAN.md` section 7 on a real phone.** The Pages save regression for #26 passed on an Android 12L emulator for 1.0.2. Version 1.0.3 has 137 passing JVM tests. Its camera capture, app-lock recovery, sharing, dashboard and print interactions still need device validation. Exit: the debug APK, installed from **Files → Downloads** (Termux cannot `pm install`), taken through section 7 once on a phone with Google Play services, with every failure filed as an issue.
 2. **Play compliance for what round 6 proved.** The merged manifest now demonstrably sends ML Kit telemetry, so no release can be listed before (a) the Data safety form declares device/app identifiers and performance data, collected by a third party, not user-deletable, and (b) a privacy policy URL exists - the repository has neither, and Play requires the policy as soon as collection is declared. Exit: policy page published and linked from `README.md` and the listing, form filled and cross-checked against `AUDIT.md` section 7.
 
 ### P1 - cheap, and it stops the repo misdescribing itself
 
 3. **Tracker hygiene.** Close #2 and #3 (both done in `3325315` / `75fb184`), and post one status comment on #1 covering rounds 4-6 and the manifest verification, separating "implemented, awaiting device" from "open". Exit: the issue list can be trusted at a glance.
-4. **Release build foundation.** There is no signing config, no exercised R8/proguard rules, no baseline profile, no versionName/versionCode strategy and no CI workflow (the repository has Actions enabled and zero workflows). Exit: a tagged build produces a signed `app-release.apk` in CI, with `:app:testDebugUnitTest` and `:app:assembleDebug` running on every push.
+4. **Release build foundation.** The release build type enables R8 and resource shrinking. Production signing, a baseline profile and a release CI workflow are still outstanding. Exit: a tagged build produces a signed `app-release.apk` in CI, with `:app:testDebugUnitTest` and `:app:assembleDebug` running on every push.
 
 ### P2 - the gaps users actually notice, in value-per-hour order
 

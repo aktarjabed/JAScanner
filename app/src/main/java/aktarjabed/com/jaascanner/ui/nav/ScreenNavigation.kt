@@ -14,6 +14,11 @@ internal class ScreenNavigation(
         visit++
     }
 
+    fun isCurrentVisit(originId: Long): () -> Boolean {
+        val originVisit = visit
+        return { visit == originVisit && entries.lastOrNull()?.id == originId }
+    }
+
     fun push(screen: Screen) {
         leaveVisit()
         entries.add(screen)

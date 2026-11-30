@@ -1,19 +1,21 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/JAScannerRoot.kt
 package aktarjabed.com.jaascanner.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -22,8 +24,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import aktarjabed.com.jaascanner.container
-import kotlinx.coroutines.CancellationException
-import aktarjabed.com.jaascanner.data.AppSettings
 import aktarjabed.com.jaascanner.data.ThemeMode
 import aktarjabed.com.jaascanner.ui.camera.CameraScanScreen
 import aktarjabed.com.jaascanner.ui.cards.CardScanScreen
@@ -43,21 +43,7 @@ import aktarjabed.com.jaascanner.ui.viewer.ViewerScreen
 @Composable
 fun JAScannerRoot(app: AppViewModel) {
     val container = LocalContext.current.container
-    val settings by produceState<AppSettings?>(initialValue = null) {
-        try {
-            container.settings.settings.collect { value = it }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            // Never leave the app on the empty Checking screen: fall back to defaults.
-            value = AppSettings()
-            container.messenger.post("Settings could not be loaded. Defaults are being used.")
-        }
-    }
-
-    LaunchedEffect(settings?.appLock, settings?.lockGrace) {
-        settings?.let(app::onSettingsLoaded)
-    }
+    val settings = app.settings
 
     JAScannerTheme(settings?.themeMode ?: ThemeMode.System, dynamicColor = settings?.useDynamicColor ?: false) {
         Surface(Modifier.fillMaxSize()) {
@@ -86,6 +72,13 @@ fun JAScannerRoot(app: AppViewModel) {
             }
             Box(Modifier.fillMaxSize()) {
                 when (app.lockState) {
+                    LockState.SettingsUnavailable -> Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("Your privacy settings could not be read. Your documents are hidden.")
+                        Button(onClick = app::retrySettings) { Text("Retry") }
+                    }
                     LockState.Checking -> Unit
                     LockState.Locked -> LockScreen(app)
                     LockState.Unlocked -> Navigation(app)

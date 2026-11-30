@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/data/db/DocumentDao.kt
 package aktarjabed.com.jaascanner.data.db
 
 import androidx.room.Dao
@@ -6,6 +7,8 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+
+data class LibraryTotals(val documents: Int, val bytes: Long)
 
 @Dao
 interface DocumentDao {
@@ -51,6 +54,9 @@ interface DocumentDao {
 
     @Query("UPDATE documents SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: Long, name: String, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) AS documents, COALESCE(SUM(sizeBytes), 0) AS bytes FROM documents")
+    fun observeTotals(): Flow<LibraryTotals>
 
     @Query("SELECT COUNT(*) FROM documents")
     suspend fun count(): Int

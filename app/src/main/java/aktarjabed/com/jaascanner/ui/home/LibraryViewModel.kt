@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/home/LibraryViewModel.kt
 package aktarjabed.com.jaascanner.ui.home
 
 import android.net.Uri
@@ -7,6 +8,7 @@ import aktarjabed.com.jaascanner.AppContainer
 import aktarjabed.com.jaascanner.core.FolderPath
 import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.data.AppSettings
+import aktarjabed.com.jaascanner.data.DocumentRepository
 import aktarjabed.com.jaascanner.data.SortOrder
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.data.db.DocumentSummary
@@ -132,12 +134,13 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             val folders = ready.folders
             val matches = (matchState as? TextMatches.Found)?.ids
             val needle = text.trim()
+            val folderIds = (current as? LibraryFilter.Folder)?.let { inFolder(folders, it.id) }.orEmpty()
             val visible = docs
                 .filter { doc ->
                     when (current) {
                         LibraryFilter.All -> true
                         LibraryFilter.Favorites -> doc.favorite
-                        is LibraryFilter.Folder -> doc.folderId != null && doc.folderId in inFolder(folders, current.id)
+                        is LibraryFilter.Folder -> doc.folderId != null && doc.folderId in folderIds
                     }
                 }
                 .filter { doc ->
@@ -196,30 +199,34 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         selection.value = emptySet()
     }
 
+    private fun runLibraryAction(block: suspend () -> Unit) {
+        viewModelScope.launch { handleLibraryAction(container.messenger::post, block) }
+    }
+
     fun toggleFavorite(id: Long, current: Boolean) {
-        viewModelScope.launch { documents.setFavorite(id, !current) }
+        runLibraryAction { documents.setFavorite(id, !current) }
     }
 
     fun setPinnedMany(ids: Collection<Long>, pinned: Boolean) {
-        viewModelScope.launch {
+        runLibraryAction {
             documents.setPinned(ids.toList(), pinned)
             selection.value = emptySet()
         }
     }
 
     fun setFavoriteMany(ids: Collection<Long>, favorite: Boolean) {
-        viewModelScope.launch {
+        runLibraryAction {
             documents.setFavorite(ids.toList(), favorite)
             selection.value = emptySet()
         }
     }
 
     fun rename(id: Long, name: String) {
-        viewModelScope.launch { documents.rename(id, name) }
+        runLibraryAction { documents.rename(id, name) }
     }
 
     fun delete(ids: Collection<Long>) {
-        viewModelScope.launch {
+        runLibraryAction {
             documents.delete(ids.toList())
             selection.value = emptySet()
             container.messenger.post(if (ids.size == 1) "Document deleted." else "${ids.size} documents deleted.")
@@ -227,18 +234,18 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun moveTo(ids: Collection<Long>, folderId: Long?) {
-        viewModelScope.launch {
+        runLibraryAction {
             documents.moveToFolder(ids.toList(), folderId)
             selection.value = emptySet()
         }
     }
 
     fun createFolder(name: String, thenMove: Collection<Long> = emptyList(), parentId: Long? = null) {
-        viewModelScope.launch {
+        runLibraryAction {
             val id = documents.createFolder(name, parentId)
             if (id == null) {
                 container.messenger.post("Enter a folder name.")
-                return@launch
+                return@runLibraryAction
             }
             if (thenMove.isNotEmpty()) {
                 documents.moveToFolder(thenMove.toList(), id)
@@ -248,7 +255,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun renameFolder(id: Long, name: String) {
-        viewModelScope.launch {
+        runLibraryAction {
             if (!documents.renameFolder(id, name)) {
                 container.messenger.post("Enter a folder name.")
             }
@@ -256,22 +263,22 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun deleteFolder(id: Long) {
-        viewModelScope.launch {
+        runLibraryAction {
             documents.deleteFolder(id)
             if ((filter.value as? LibraryFilter.Folder)?.id == id) filter.value = LibraryFilter.All
         }
     }
 
     fun setSortOrder(order: SortOrder) {
-        viewModelScope.launch { container.settings.setSortOrder(order) }
+        runLibraryAction { container.settings.setSortOrder(order) }
     }
 
     fun setGridView(grid: Boolean) {
-        viewModelScope.launch { container.settings.setGridView(grid) }
+        runLibraryAction { container.settings.setGridView(grid) }
     }
 
     fun importPdf(uri: Uri, onSaved: ((Long) -> Unit)?) {
-        viewModelScope.launch {
+        runLibraryAction {
             val document = documents.importFromUri(uri, null, DocumentEntity.SOURCE_IMPORT)
             if (document == null) {
                 container.messenger.post("That file is not a readable PDF.")
@@ -283,17 +290,29 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun saveScan(result: ScanResult, onSaved: ((Long) -> Unit)?) {
-        viewModelScope.launch {
+        runLibraryAction {
             val name = Formatters.defaultScanName(System.currentTimeMillis())
             // New scans go into the default folder from Settings, if that folder still exists.
             val folderId = container.settings.settings.first().defaultFolderId?.takeIf { documents.folderExists(it) }
             val document = documents.importFromUri(result.pdfUri, name, DocumentEntity.SOURCE_SCAN, folderId)
             if (document == null) {
                 container.messenger.post("The scan could not be saved.")
-                return@launch
+                return@runLibraryAction
             }
             if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(document.id)
             onSaved?.invoke(document.id)
         }
+    }
+}
+
+internal suspend fun handleLibraryAction(onError: (String) -> Unit, block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: DocumentRepository.ImportTooLargeException) {
+        onError(error.message.orEmpty())
+    } catch (error: Exception) {
+        onError(error.toUserMessage())
     }
 }

@@ -159,4 +159,14 @@ class SaveNavigationTest {
         nav.pop()
         assertEquals(listOf(Screen.Home, previous), stack)
     }
+
+    @Test
+    fun pendingScannerLaunchExpiresAfterLibraryTabRoundTrip() {
+        val isCurrent = nav.isCurrentVisit(Screen.Home.id)
+        assertEquals(true, isCurrent())
+        nav.leaveVisit()
+        nav.leaveVisit()
+        assertEquals(false, isCurrent())
+        assertEquals(true, nav.isCurrentVisit(Screen.Home.id)())
+    }
 }

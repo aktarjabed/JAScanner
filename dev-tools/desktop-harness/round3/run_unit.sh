@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pure-logic check only: compiles app/src/main/.../core (minus the two Android-only files)
-# plus every unit test against a plain Kotlin compiler, and runs them under JUnit 4.
+# plus the standalone JVM test subset, then runs those tests under JUnit 4.
 # No Android Gradle plugin, no emulator, no PDFBox: this proves the pure Kotlin logic, nothing
 # about the Android UI.
 #
@@ -71,6 +71,7 @@ COMPILE_LOG="$OUT/compile.log"
 if ! java -cp "$COMPILER_CP" \
   org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -nowarn -cp "$CP" -d "$OUT" \
   $(find "$R/main/java/aktarjabed/com/jaascanner/core" -name "*.kt" ! -name ContextExt.kt ! -name TaskExt.kt) \
+  "$R/main/java/aktarjabed/com/jaascanner/data/ShareFiles.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/Shapes.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/TextRunBuilder.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/MarkGeometry.kt" \
@@ -78,7 +79,7 @@ if ! java -cp "$COMPILER_CP" \
   "$R/main/java/aktarjabed/com/jaascanner/ui/nav/ScreenNavigation.kt" \
   "$HERE/ktest_stub/Stub.kt" "$HERE/ktest_stub/Stub2.kt" \
   "$HERE/ktest_stub/MarkStubs.kt" "$HERE/ktest_stub/BitmapStub.kt" \
-  $(find "$R/test" -name "*.kt") >"$COMPILE_LOG" 2>&1
+  $(find "$R/test" -name "*.kt" ! -name SettingsReadTest.kt ! -name LibraryActionTest.kt) >"$COMPILE_LOG" 2>&1
 then
   cat "$COMPILE_LOG" >&2
   echo "run_unit.sh: Kotlin compilation failed" >&2

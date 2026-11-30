@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/data/ShareHelper.kt
 package aktarjabed.com.jaascanner.data
 
 import android.content.ActivityNotFoundException
@@ -13,15 +14,14 @@ import kotlinx.coroutines.withContext
 /** Copies files into the cache "share" folder and hands them to the system share sheet. */
 object ShareHelper {
 
-    private fun shareDir(context: Context) = File(context.cacheDir, "share").apply { mkdirs() }
+    private fun shareDir(context: Context) = File(context.cacheDir, "share")
 
     private fun uriFor(context: Context, file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
     suspend fun stageCopy(context: Context, source: File, displayName: String, extension: String): Uri =
         withContext(Dispatchers.IO) {
-            val target = File(shareDir(context), Formatters.safeFileName(displayName) + "." + extension)
-            source.copyTo(target, overwrite = true)
+            val target = ShareFiles.stage(shareDir(context), source, Formatters.safeFileName(displayName) + "." + extension)
             uriFor(context, target)
         }
 
@@ -38,8 +38,7 @@ object ShareHelper {
     suspend fun shareImages(context: Context, files: List<File>) {
         val uris = withContext(Dispatchers.IO) {
             files.map { file ->
-                val target = File(shareDir(context), file.name)
-                file.copyTo(target, overwrite = true)
+                val target = ShareFiles.stage(shareDir(context), file, file.name)
                 uriFor(context, target)
             }
         }
@@ -73,11 +72,8 @@ object ShareHelper {
             return
         }
         val uris = withContext(Dispatchers.IO) {
-            documents.mapIndexed { index, (file, name) ->
-                // An index keeps two documents with the same display name from overwriting
-                // each other's staged copy in the shared cache directory.
-                val target = File(shareDir(context), Formatters.safeFileName(name) + "-$index.pdf")
-                file.copyTo(target, overwrite = true)
+            documents.map { (file, name) ->
+                val target = ShareFiles.stage(shareDir(context), file, Formatters.safeFileName(name) + ".pdf")
                 uriFor(context, target)
             }
         }

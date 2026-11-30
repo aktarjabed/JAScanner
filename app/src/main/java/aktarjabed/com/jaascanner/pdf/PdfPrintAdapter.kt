@@ -1,9 +1,13 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/pdf/PdfPrintAdapter.kt
 package aktarjabed.com.jaascanner.pdf
 
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
 import android.print.PageRange
 import android.print.PrintAttributes
@@ -15,6 +19,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.TreeSet
+import java.util.concurrent.Executors
 
 /** Sends an existing PDF file to the system print dialog (which also offers "Save as PDF"). */
 class PdfFilePrintAdapter(
@@ -22,6 +27,9 @@ class PdfFilePrintAdapter(
     private val jobName: String,
     private val pageCount: Int,
 ) : PrintDocumentAdapter() {
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onLayout(
         oldAttributes: PrintAttributes?,
@@ -47,60 +55,63 @@ class PdfFilePrintAdapter(
         cancellationSignal: CancellationSignal?,
         callback: WriteResultCallback,
     ) {
-        try {
-            if (pages.isNullOrEmpty() || pages.any { it.start == 0 && it.end == Int.MAX_VALUE }) {
-                if (cancellationSignal?.isCanceled == true) {
-                    callback.onWriteCancelled()
-                    return
+        worker.execute {
+            val result = runCatching {
+                ParcelFileDescriptor.AutoCloseOutputStream(destination).use { output ->
+                    writePages(pages, output, cancellationSignal)
                 }
-                FileInputStream(file).use { input ->
-                    FileOutputStream(destination.fileDescriptor).use { output -> input.copyTo(output) }
-                }
-                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-                return
             }
-            var writtenRanges: Array<PageRange> = arrayOf(PageRange.ALL_PAGES)
-            PDDocument.load(file).use { document ->
-                val count = document.numberOfPages
-                val selected = TreeSet<Int>()
-                for (range in pages) {
-                    if (cancellationSignal?.isCanceled == true) {
+            main.post {
+                val error = result.exceptionOrNull()
+                when {
+                    cancellationSignal?.isCanceled == true || error is OperationCanceledException ->
                         callback.onWriteCancelled()
-                        return
-                    }
-                    // PageRange is 0-based and inclusive. Clamp to the real page count so an
-                    // open-ended range cannot expand into billions of indices.
-                    val start = maxOf(0, range.start)
-                    val end = minOf(count - 1, range.end)
-                    if (start <= end) for (page in start..end) selected.add(page)
+                    error != null -> callback.onWriteFailed(error.message ?: "Could not print the document.")
+                    else -> callback.onWriteFinished(result.getOrThrow())
                 }
-                if (selected.isEmpty()) {
-                    callback.onWriteFailed("No pages were selected.")
-                    return
-                }
-                // Remove from the end so the remaining indices stay valid. This only changes the
-                // in-memory copy; the original file is never written.
-                for (page in (0 until count).filterNot { it in selected }.sortedDescending()) {
-                    if (cancellationSignal?.isCanceled == true) {
-                        callback.onWriteCancelled()
-                        return
-                    }
-                    document.removePage(page)
-                }
-                if (cancellationSignal?.isCanceled == true) {
-                    callback.onWriteCancelled()
-                    return
-                }
-                FileOutputStream(destination.fileDescriptor).use { output ->
-                    document.save(output)
-                    output.flush()
-                }
-                writtenRanges = rangesOf(selected)
             }
-            callback.onWriteFinished(writtenRanges)
-        } catch (error: Exception) {
-            callback.onWriteFailed(error.message ?: "Could not print the document.")
         }
+    }
+
+    private fun writePages(
+        pages: Array<out PageRange>?,
+        output: FileOutputStream,
+        signal: CancellationSignal?,
+    ): Array<PageRange> {
+        signal?.throwIfCanceled()
+        if (pages.isNullOrEmpty() || pages.any { it == PageRange.ALL_PAGES }) {
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    signal?.throwIfCanceled()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                }
+            }
+            return arrayOf(PageRange.ALL_PAGES)
+        }
+        return PDDocument.load(file).use { document ->
+            val count = document.numberOfPages
+            val selected = TreeSet<Int>()
+            for (range in pages) {
+                signal?.throwIfCanceled()
+                for (page in maxOf(0, range.start)..minOf(count - 1, range.end)) selected.add(page)
+            }
+            require(selected.isNotEmpty()) { "No pages were selected." }
+            for (page in count - 1 downTo 0) {
+                signal?.throwIfCanceled()
+                if (page !in selected) document.removePage(page)
+            }
+            signal?.throwIfCanceled()
+            document.save(output)
+            rangesOf(selected)
+        }
+    }
+
+    override fun onFinish() {
+        worker.shutdown()
+        super.onFinish()
     }
 
     /** Turns a set of page indices into the smallest list of contiguous ranges. */

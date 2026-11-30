@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/settings/SettingsScreen.kt
 package aktarjabed.com.jaascanner.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
@@ -6,6 +7,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +26,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -50,13 +52,15 @@ import aktarjabed.com.jaascanner.data.OcrLanguage
 import aktarjabed.com.jaascanner.data.ScanMode
 import aktarjabed.com.jaascanner.data.ThemeMode
 import aktarjabed.com.jaascanner.data.db.FolderEntity
+import aktarjabed.com.jaascanner.data.db.LibraryTotals
 import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.security.AppLock
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -66,16 +70,23 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
     /** Number of documents and total bytes they use. */
-    val stats = MutableStateFlow(0 to 0L)
+    val stats: StateFlow<LibraryTotals?> = container.documents.totals
+        .map<LibraryTotals, LibraryTotals?> { it }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(null)
+            container.messenger.post("Could not read library totals.")
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, 0), null)
 
     val folders: StateFlow<List<FolderEntity>> = container.documents.folders
+        .catch { error ->
+            if (error is CancellationException) throw error
+            container.messenger.post("Could not load folders.")
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun setDefaultFolder(id: Long?) = launchSet { container.settings.setDefaultFolderId(id) }
-
-    fun refreshStats() {
-        viewModelScope.launch { stats.value = container.documents.count() to container.documents.totalSize() }
-    }
 
     fun setTheme(value: ThemeMode) = launchSet { container.settings.setThemeMode(value) }
 
@@ -123,7 +134,6 @@ fun SettingsContent(modifier: Modifier = Modifier) {
     val vm = containerViewModel { SettingsViewModel(it) }
     val settings by vm.settings.collectAsStateWithLifecycle()
     val stats by vm.stats.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { vm.refreshStats() }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -180,7 +190,7 @@ fun SettingsContent(modifier: Modifier = Modifier) {
             val folders by vm.folders.collectAsStateWithLifecycle()
             RadioRow(
                 label = "No folder",
-                selected = settings.defaultFolderId == null,
+                selected = folders.none { it.id == settings.defaultFolderId },
                 onSelect = { vm.setDefaultFolder(null) },
             )
             folders.forEach { folder ->
@@ -312,7 +322,7 @@ fun SettingsContent(modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             Text(
-                "Library: ${stats.first} documents, ${Formatters.fileSize(stats.second)}",
+                stats?.let { "Library: ${it.documents} documents, ${Formatters.fileSize(it.bytes)}" } ?: "Library totals unavailable",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -384,6 +394,7 @@ private fun RadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .heightIn(min = 48.dp)
             .semantics { stateDescription = if (selected) "Selected" else "Not selected" }
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -429,6 +440,10 @@ private fun SliderRow(
             )
         }
         Slider(
+            modifier = Modifier.semantics {
+                contentDescription = title
+                stateDescription = if (dragging == value) valueLabel else dragging.toInt().toString()
+            },
             value = dragging,
             onValueChange = { dragging = it },
             onValueChangeFinished = { onCommit(dragging) },

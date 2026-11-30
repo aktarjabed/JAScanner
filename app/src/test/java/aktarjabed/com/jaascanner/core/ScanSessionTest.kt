@@ -1,3 +1,4 @@
+// FILE: app/src/test/java/aktarjabed/com/jaascanner/core/ScanSessionTest.kt
 package aktarjabed.com.jaascanner.core
 
 import java.io.File
@@ -62,5 +63,33 @@ class ScanSessionTest {
         assertTrue(session.isEmpty)
         assertFalse(first.exists())
         assertFalse(second.exists())
+    }
+
+    @Test
+    fun failedSaveCanRetryWithTheSamePhoto() {
+        val session = ScanSession()
+        val photo = CapturedPage(tempFile("retry"))
+        session.add(photo)
+        assertEquals(listOf(photo), session.beginSave())
+        assertTrue(session.beginSave().isEmpty())
+        session.finishSave(committed = false)
+        assertTrue(photo.file.exists())
+        assertEquals(listOf(photo), session.beginSave())
+        session.finishSave(committed = true)
+        assertFalse(photo.file.exists())
+        assertTrue(session.isEmpty)
+    }
+
+    @Test
+    fun leavingDuringSaveKeepsThePhotoUntilTheWriterFinishes() {
+        val session = ScanSession()
+        val photo = CapturedPage(tempFile("leave"))
+        session.add(photo)
+        session.beginSave()
+        session.close()
+        assertTrue(photo.file.exists())
+        session.finishSave(committed = false)
+        assertFalse(photo.file.exists())
+        assertFalse(session.add(CapturedPage(tempFile("late"))))
     }
 }

@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/ui/camera/CameraScanViewModel.kt
 package aktarjabed.com.jaascanner.ui.camera
 
 import android.content.Context
@@ -19,6 +20,7 @@ import aktarjabed.com.jaascanner.pdf.toUserMessage
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,7 +65,7 @@ class CameraScanViewModel(private val container: AppContainer) : ViewModel() {
 
     fun save(context: Context, onSaved: (Long) -> Unit) {
         if (saving) return
-        val pages = session.snapshot()
+        val pages = session.beginSave()
         if (pages.isEmpty()) {
             container.messenger.post("Take at least one picture first.")
             return
@@ -72,8 +74,9 @@ class CameraScanViewModel(private val container: AppContainer) : ViewModel() {
         saving = true
         progress = 0
         total = pages.size
-        container.appScope.launch {
+        container.appScope.launch(Dispatchers.Main.immediate) {
             val target = container.documents.newOutputFile()
+            var committed = false
             try {
                 PdfTools.imagesToPdf(
                     context = appContext,
@@ -82,35 +85,31 @@ class CameraScanViewModel(private val container: AppContainer) : ViewModel() {
                     target = target,
                     filter = ImageFilter.Enhanced,
                 ) { done, _ -> progress = done }
-                val folderId = container.settings.settings.first().defaultFolderId
+                val settings = container.settings.settings.first()
+                val folderId = settings.defaultFolderId
                     ?.takeIf { container.documents.folderExists(it) }
                 val name = Formatters.defaultScanName(System.currentTimeMillis())
-                val saved = container.documents.registerOutput(target, name, DocumentEntity.SOURCE_SCAN, folderId)
-                if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(saved.id)
-                session.clear()
-                pageCount = 0
-                withContext(Dispatchers.Main) { onSaved(saved.id) }
+                val saved = withContext(NonCancellable) {
+                    container.documents.registerOutput(target, name, DocumentEntity.SOURCE_SCAN, folderId)
+                        .also { committed = true }
+                }
+                if (settings.autoOcr) container.ocrIndexer.indexInBackground(saved.id)
+                onSaved(saved.id)
             } catch (error: CancellationException) {
-                target.delete()
-                session.clear()
-                pageCount = 0
                 throw error
             } catch (error: Throwable) {
-                target.delete()
-                session.clear()
-                pageCount = 0
                 container.messenger.post(error.toUserMessage())
             } finally {
+                if (!committed) target.delete()
+                session.finishSave(committed)
+                pageCount = session.count
                 saving = false
             }
         }
     }
 
     override fun onCleared() {
-        // Pictures that were never saved should not linger in the cache. A save still in flight
-        // owns its pictures: it deletes them if it fails and consumes them if it succeeds.
-        if (saving) return
-        session.clear()
+        session.close()
     }
 
     companion object {

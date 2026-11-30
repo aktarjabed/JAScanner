@@ -1,3 +1,4 @@
+// FILE: app/src/main/java/aktarjabed/com/jaascanner/MainActivity.kt
 package aktarjabed.com.jaascanner
 
 import android.content.ClipData
@@ -9,17 +10,14 @@ import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.SideEffect
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.JAScannerRoot
-import kotlinx.coroutines.launch
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt needs it for the app lock. */
 class MainActivity : FragmentActivity() {
@@ -38,19 +36,15 @@ class MainActivity : FragmentActivity() {
         // Only the first launch acts on the intent; a rotation must not re-import the same file.
         if (savedInstanceState == null) handleIntent(intent)
 
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                (application as JAScannerApp).container.settings.settings.collect { settings ->
-                    if (settings.blockScreenshots) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    }
-                }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setContent {
+            val secure = appViewModel.settings?.blockScreenshots != false
+            SideEffect {
+                if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
+            JAScannerRoot(appViewModel)
         }
-
-        setContent { JAScannerRoot(appViewModel) }
     }
 
     override fun onNewIntent(intent: Intent) {
