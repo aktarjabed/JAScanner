@@ -20,6 +20,7 @@ mlkitDocScanner = "16.0.0"
 mlkitText = "16.0.1"
 codeScanner = "16.1.0"
 pdfbox = "2.0.27.0"
+bouncycastle = "1.87"
 zxing = "3.5.3"
 junit = "4.13.2"
 testRunner = "1.7.0"
@@ -57,6 +58,9 @@ mlkit-text-latin = { module = "com.google.mlkit:text-recognition", version.ref =
 mlkit-text-devanagari = { module = "com.google.mlkit:text-recognition-devanagari", version.ref = "mlkitText" }
 mlkit-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "codeScanner" }
 pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfbox" }
+bouncycastle-provider = { module = "org.bouncycastle:bcprov-jdk15to18", version.ref = "bouncycastle" }
+bouncycastle-pkix = { module = "org.bouncycastle:bcpkix-jdk15to18", version.ref = "bouncycastle" }
+bouncycastle-util = { module = "org.bouncycastle:bcutil-jdk15to18", version.ref = "bouncycastle" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 junit = { module = "junit:junit", version.ref = "junit" }

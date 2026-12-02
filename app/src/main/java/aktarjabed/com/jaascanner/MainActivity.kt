@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.os.BadParcelableException
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -16,6 +17,8 @@ import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import aktarjabed.com.jaascanner.core.MAX_EXTERNAL_INTENT_ITEMS_TO_INSPECT
+import aktarjabed.com.jaascanner.core.MAX_EXTERNAL_PDFS_PER_REQUEST
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.JAScannerRoot
 
@@ -64,49 +67,56 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIntent(intent: Intent) {
-        when (intent.action) {
-            Intent.ACTION_VIEW -> {
-                val uri = intent.data
-                if (uri != null) handlePdfUris(intent, listOf(uri)) else badIntent()
+        try {
+            when (intent.action) {
+                Intent.ACTION_VIEW -> handlePdfUris(intent, listOfNotNull(intent.data))
+                Intent.ACTION_SEND -> {
+                    val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    handlePdfUris(intent, listOfNotNull(uri))
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                    handlePdfUris(intent, uris)
+                }
+                ACTION_SCAN -> appViewModel.requestScan()
             }
-            Intent.ACTION_SEND -> {
-                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                handlePdfUris(intent, listOfNotNull(uri))
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-                handlePdfUris(intent, uris)
-            }
-            ACTION_SCAN -> appViewModel.requestScan()
+        } catch (_: BadParcelableException) {
+            badIntent()
+        } catch (_: ClassCastException) {
+            badIntent()
         }
     }
 
     /**
-     * Collects PDFs from EXTRA_STREAM and, when a sender only fills ClipData, from there too.
-     * Only content: URIs are accepted: a file: path from another app carries no grant we can rely
-     * on, and the manifest no longer advertises it. The PDF header is checked again while copying.
+     * Collects bounded, distinct content URIs and validates PDF bytes again while copying.
+     * ClipDescription lists MIME types for the whole clip, not by item index.
      */
     private fun handlePdfUris(intent: Intent, extras: List<Uri>) {
         val clip: ClipData? = intent.clipData
-        val fromClip = if (clip == null) {
-            emptyList()
-        } else {
-            (0 until clip.itemCount).mapNotNull { index ->
-                val uri = clip.getItemAt(index)?.uri
-                val mime = try { clip.description.getMimeType(index) } catch (error: Exception) { null }
-                if (uri != null && isPdfUri(uri, mime)) uri else null
-            }
-        }
-        val pdfs = (extras.filter { isPdfUri(it, intent.type) } + fromClip).distinct()
-        if (pdfs.isEmpty()) {
-            badIntent()
-        } else {
-            appViewModel.openExternalPdfs(pdfs)
-        }
-    }
+        val pdfs = LinkedHashSet<Uri>(MAX_EXTERNAL_PDFS_PER_REQUEST)
+        var truncated = false
 
-    private fun isPdfUri(uri: Uri, mime: String?): Boolean =
-        uri.scheme == ContentResolver.SCHEME_CONTENT && (mime == null || mime == "*/*" || mime == "application/pdf")
+        fun offer(uri: Uri?) {
+            if (uri?.scheme != ContentResolver.SCHEME_CONTENT || uri in pdfs) return
+            if (pdfs.size >= MAX_EXTERNAL_PDFS_PER_REQUEST) truncated = true
+            else pdfs.add(uri)
+        }
+
+        val intentMime = intent.type
+        val acceptsExtras = intentMime == null || intentMime == "*/*" ||
+            intentMime.equals("application/pdf", ignoreCase = true)
+        if (acceptsExtras) {
+            val inspected = minOf(extras.size, MAX_EXTERNAL_INTENT_ITEMS_TO_INSPECT)
+            truncated = truncated || inspected < extras.size
+            for (index in 0 until inspected) offer(extras[index])
+        }
+        if (clip != null && (acceptsExtras || clip.description.hasMimeType("application/pdf"))) {
+            val inspected = minOf(clip.itemCount, MAX_EXTERNAL_INTENT_ITEMS_TO_INSPECT)
+            truncated = truncated || inspected < clip.itemCount
+            for (index in 0 until inspected) offer(clip.getItemAt(index)?.uri)
+        }
+        if (pdfs.isEmpty()) badIntent() else appViewModel.openExternalPdfs(pdfs, truncated)
+    }
 
     private fun badIntent() {
         (application as JAScannerApp).container.messenger.post("That app did not send a readable PDF.")

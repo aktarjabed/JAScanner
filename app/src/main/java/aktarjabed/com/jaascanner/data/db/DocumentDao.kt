@@ -49,6 +49,19 @@ interface DocumentDao {
     @Query("UPDATE documents SET ocrText = :text, searchText = :searchText WHERE id = :id")
     suspend fun setOcrText(id: Long, text: String, searchText: String)
 
+    @Query(
+        "UPDATE documents SET ocrText = :text, searchText = :searchText " +
+            "WHERE id = :id AND fileName = :expectedFileName AND updatedAt = :expectedUpdatedAt AND ocrText = :expectedOcrText",
+    )
+    suspend fun setOcrTextIfUnchanged(
+        id: Long,
+        text: String,
+        searchText: String,
+        expectedFileName: String,
+        expectedUpdatedAt: Long,
+        expectedOcrText: String,
+    ): Int
+
     @Query("UPDATE documents SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 

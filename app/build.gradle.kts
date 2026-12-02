@@ -15,8 +15,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 32
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 6
+        versionName = "1.0.4-rc1"
     }
 
     buildTypes {
@@ -85,6 +85,12 @@ dependencies {
 
     // PDF editing (merge, split, protect, stamp). Viewing uses the platform PdfRenderer.
     implementation(libs.pdfbox.android)
+    // Align PDFBox Android's crypto modules on a security-fixed release without changing the artifact family.
+    constraints {
+        implementation(libs.bouncycastle.provider)
+        implementation(libs.bouncycastle.pkix)
+        implementation(libs.bouncycastle.util)
+    }
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.junit)

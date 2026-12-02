@@ -3,10 +3,10 @@
     <!-- Window theme only; styling comes from Compose Material 3. -->
     <style name="Theme.JAScanner" parent="android:Theme.Material.Light.NoActionBar" />
 
-    <!-- Shown for the moment between tapping the launcher icon and the first Compose frame.
-         No animated icon is set, so it falls back to the app's own launcher icon automatically. -->
-    <style name="Theme.JAScanner.Splash" parent="Theme.SplashScreen">
+    <!-- Keep the Android launch screen and the adaptive launcher visually consistent. -->
+    <style name="Theme.JAScanner.Splash" parent="Theme.SplashScreen.IconBackground">
         <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="windowSplashScreenIconBackgroundColor">@color/splash_icon_background</item>
         <item name="postSplashScreenTheme">@style/Theme.JAScanner</item>
     </style>

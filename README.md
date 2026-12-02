@@ -1,5 +1,7 @@
 # JAScanner
 
+<img src="docs/branding/jascanner-logo.svg" alt="JAScanner launcher logo" width="96">
+
 All-in-one document scanner and PDF toolkit for Android. Original code, built from scratch in Kotlin with Jetpack Compose.
 
 - **App name:** JAScanner
@@ -7,11 +9,27 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 - **minSdk:** 32 (Android 12L) · **compileSdk:** 37 · **targetSdk:** 36
 - **Language:** Kotlin 2.4.0 (AGP 9.4.0 built-in Kotlin, Compose compiler plugin, KSP for Room)
 
-## Debug APK
+## Download and update
 
-**1.0.3 (build 4) is available as source.** [Build the debug APK](#build-from-source) for Android 12L (API 32) or newer. For an already-published APK, visit [GitHub Releases](https://github.com/aktarjabed/JAScanner/releases).
+| What you want | Where to start |
+| --- | --- |
+| Public signed APK | [JAScanner 1.0.3 pre-release](https://github.com/aktarjabed/JAScanner/releases/tag/v1.0.3) |
+| Build from this checkout | **1.0.4 RC1** (`1.0.4-rc1`, build 6). [Build from source](#build-from-source). The signed RC1 APK is not posted on GitHub Releases. |
 
-**Installing alongside an existing library.** Android rejects an in-place update when the new APK is signed with a different certificate. A locally built 1.0.3 debug APK normally uses a different key from the published 1.0.2 APK. To keep that installation and its data, test 1.0.3 on another device or Android user profile. If you choose to uninstall an older build, first export every PDF you want to keep with **Save a copy** and verify it opens outside JAScanner. Uninstalling removes the private library and settings.
+JAScanner requires **Android 12L (API 32) or newer**. The public signed 1.0.3 APK uses a different signing key from the published 1.0.2 debug APK and cannot update it in place. The signed RC1 can update the signed 1.0.3 or the signed 1.0.4 logo preview; a locally built debug APK normally cannot. **If Android does not offer Update, stop. Do not uninstall your existing build just to try another one.** Export important PDFs with **Save a copy** and verify they open outside JAScanner. An uninstall removes the app's private library and settings. Also, Android normally blocks installing a lower build number over a higher one.
+
+JAScanner excludes its private library, OCR database, saved signatures and preferences from Android cloud backup and Android device transfer. Manually export the PDFs you need and verify the copies before switching or wiping phones.
+
+## What's new
+
+**Changes in 1.0.4 RC1**
+
+- New launcher, splash and scan-shortcut mark, including a themed Android icon.
+- Explicitly excludes app-private data from Android cloud backup and device-to-device transfer.
+- Limits each incoming share to 16 PDFs. Imports run one at a time, with up to 32 pending or active requests, a 200 MiB per-file limit and a 400 MiB total read budget per import batch.
+- Runs one automatic OCR job at a time and preserves newer manually indexed text.
+- Aligns PDFBox Android's Bouncy Castle dependencies on 1.87; PDFBox Android remains on 2.0.27.0.
+- Before a wider release, follow the [physical-phone checklist](docs/1.0.4-phone-checklist.md).
 
 **Changes in 1.0.3**
 
@@ -22,7 +40,7 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 - Page reordering and insertion preserve inherited PDF fonts, page boxes and rotation. Failed ID-card exports retain captured photos, and saved PDFs are kept when follow-up actions fail.
 - Rendering and text extraction limit memory use; resource cleanup handles cancellation. JPEG, gallery and OCR text exports report write failures instead of success.
 
-[Quality review of version 1.0.2](docs/reviews/JAScanner-1.0.2-quality-review.pdf) · [All debug releases](https://github.com/aktarjabed/JAScanner/releases)
+[Quality review of version 1.0.2](docs/reviews/JAScanner-1.0.2-quality-review.pdf) · [All GitHub releases](https://github.com/aktarjabed/JAScanner/releases)
 
 ## What it does
 
@@ -52,12 +70,12 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 - No ads, no accounts, no in-app purchases, and no analytics code of its own.
 - **Google's ML Kit telemetry is real and is on by default.** ML Kit's `datatransport` uploader (CCT) ships with the document scanner, registers its backend in the merged manifest (``backend:com.google.android.datatransport.cct.CctBackendFactory``), starts ML Kit's component runtime at app start (`MlKitInitProvider`), and ML Kit's bundled logging options have firelog enabled; each logged event is queued as `Event.ofTelemetry` and uploaded to `firebaselogging.googleapis.com` by a JobScheduler job. Google's [ML Kit terms](https://developers.google.com/ml-kit/terms) and [data disclosure](https://developers.google.com/ml-kit/android-data-disclosure) describe the payload as device and app information, per-installation identifiers, performance metrics, event types and error codes; Google states that images, video and text inputs and their outputs stay on-device. Neither document offers an opt-out, and no opt-out flag was found in the bundled ML Kit classes. This comes from reading the merged manifest and the library bytecode; network traffic from the uploader has not been measured on a device or emulator.
 - Files stay in the app's private storage until you share or save them. Nothing is uploaded by JAScanner.
-- When App lock is on, Settings > Privacy & permissions has a "Lock after being away for" choice: immediately, 30 seconds, 1 minute or 5 minutes. A PDF shared to JAScanner while it is locked is queued, never imported, and is opened only after you unlock.
+- When App lock is on, Settings > Privacy & permissions has a "Lock after being away for" choice: immediately, 30 seconds, 1 minute or 5 minutes. A PDF shared to JAScanner while locked is queued; its import starts only after you unlock. App Lock controls access to the app UI; it does not encrypt the Library by itself.
 - Scanning and the barcode scanner normally come from **Google Play services** (on-device modules that Play services may download on first use); text recognition uses ML Kit. Those Google components follow Google's own privacy practices, which this project cannot change. On a phone without Google Play services, document scanning falls back to JAScanner's built-in camera; that fallback takes an ordinary photo and applies the Enhanced filter, without Google's edge detection or perspective correction. OCR and barcode scanning still need the Google modules, while importing and editing PDFs work without them.
 
 ## Build from source
 
-1. Install **Android Studio Quail 4 (2026.1.4) or newer** with JDK 17.
+1. Install an Android Studio version that supports AGP 9.4.0 and Android SDK Platform 37. The RC1 command-line build was verified with JDK 21.
 2. *File > Open* the `JAScanner` folder. Android Studio downloads Gradle 9.6.0 from `gradle/wrapper/gradle-wrapper.properties` and syncs; the Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) is included.
 3. From the repository root, run `./gradlew :app:testDebugUnitTest :app:assembleDebug`. The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 4. To install over USB on an Android 12L or newer device with debugging enabled, run `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Android requires matching signing keys for an in-place update.
@@ -79,27 +97,29 @@ To install the APK on the same phone, copy it to **Downloads** and open it with 
 
 ## Validation
 
-| Check | Result for the 1.0.3 debug build |
+| Check | Result for 1.0.4 RC1 |
 | --- | --- |
-| Gradle JVM tests | 159 passed, 0 failed, 0 skipped. |
-| Standalone JVM harness | 154 passed. This is a subset of the Gradle suite. |
-| Android lint | 0 errors, 20 warnings. |
-| Android build | Debug app and instrumentation test APKs compiled. No device was connected for this build. The recorded Pages regression on Android 12L passed for version 1.0.2. |
-| APK signature and manifest | V2 signature verified. Version 1.0.3, version code 4, minimum API 32. |
-| PDF regression | Desktop PDFBox tests passed for reorder, duplication/rotation, blank insertion and PDF insertion. |
+| Gradle JVM tests | 169 passed, 0 failed, 0 skipped. |
+| Android lint | 0 errors, 15 warnings in `lintDebug`; `lintVitalRelease` passed. |
+| Android build | Debug UI test APK and minified release APK built successfully. |
+| APK checks | Release signature and 16 KiB ZIP alignment verified; compiled manifest and resources declare the private-data backup exclusions. |
+| PDF checks | Host checks covered password protection, wrong-password rejection, unlocking and page retention. The Android password test compiled but was not run on a device. |
+| Physical phone | Pending for RC1. A historical Pages regression passed on Android 12L for version 1.0.2. |
 
-To repeat the Pages regression with a connected emulator or device, run this from the repository root:
+To reproduce the build checks from the repository root:
 
 ```sh
-./gradlew :app:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.class=aktarjabed.com.jaascanner.ui.PagesSaveNavigationDeviceTest
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+./gradlew :app:assembleRelease :app:lintVitalRelease
 ```
 
-Physical-phone validation of camera capture, Google Play services and OCR remains open. The [audit](AUDIT.md) records earlier PDF checks, including a 500-page file, and the fixes from the robustness review. The [fix plan](FIX_PLAN.md) and [tracking issue](https://github.com/aktarjabed/JAScanner/issues/1) cover remaining work. The [feature comparison](COMPARISON.md) covers Adobe Acrobat Reader and Document Scanner – PDF Creator.
+With an Android device connected, run the Android tests with `./gradlew :app:connectedDebugAndroidTest`. Use a separate test device or profile if the signed app is already installed; a different debug signature can prevent installation. The [physical-phone checklist](docs/1.0.4-phone-checklist.md) covers the signed APK upgrade, camera, App Lock, OCR and exports.
+
+The [audit](AUDIT.md) records earlier PDF checks and reliability fixes. The [fix plan](FIX_PLAN.md) and [tracking issue](https://github.com/aktarjabed/JAScanner/issues/1) cover remaining work. See also the [feature comparison](COMPARISON.md).
 
 ## Known limits
 
-- The custom branded colour scheme (`ui/theme/Color.kt`) was hand-authored following Material 3's tonal-role conventions, not generated by Material Color Utilities or checked with a contrast-auditing tool, so it has not been verified against WCAG contrast ratios in every role combination. The splash screen, the pill-shaped search bar, the centred home top bar and the grouped settings cards have not been seen on a device or emulator, like the rest of the UI.
+- The custom branded colour scheme (`ui/theme/Color.kt`) was hand-authored following Material 3's tonal-role conventions, not generated by Material Color Utilities or checked with a contrast-auditing tool, so it has not been verified against WCAG contrast ratios in every role combination. The splash screen, the pill-shaped search bar, the centred home top bar and the grouped settings cards have not been verified on a physical device for RC1.
 - Page counts: JAScanner asks the Google scanner for up to 500 pages; Google may enforce a lower limit on some devices (not verified). If so, scan in several sessions and use Merge. OCR indexing now covers up to 500 pages but stores at most 400,000 characters per document. Images to PDF accepts any number of pictures ("From files" has no cap; the gallery picker may cap each pick at about 100, repeat with Add more).
 - The editor has no cap on marks, edits or pages, only the phone's memory. Very long sessions on a 500-page file are untested.
 - Edit text: only words in real text (not scans), one word at a time, horizontal text. In-place editing needs a plain page content stream and letters the font already contains; the fallback is a flat-colour cover, which shows on photos or gradients and leaves the old text inside the file. Complex scripts are not shaped in fallback text. Handwriting styles come from the phone's own fonts (Android's cursive and casual families) and are drawn as pictures, not selectable text.

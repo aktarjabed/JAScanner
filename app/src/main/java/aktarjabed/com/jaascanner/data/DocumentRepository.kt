@@ -7,6 +7,11 @@ import android.provider.OpenableColumns
 import androidx.room.withTransaction
 import aktarjabed.com.jaascanner.core.FileReplacement
 import aktarjabed.com.jaascanner.core.FolderNames
+import aktarjabed.com.jaascanner.core.MAX_PDF_IMPORT_BYTES
+import aktarjabed.com.jaascanner.core.PdfImportBatchLimit
+import aktarjabed.com.jaascanner.core.PdfImportBudget
+import aktarjabed.com.jaascanner.core.PdfImportFileLimit
+import aktarjabed.com.jaascanner.core.copyBoundedPdfImport
 import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.core.TextSearch
 import aktarjabed.com.jaascanner.core.withPendingOutput
@@ -29,8 +34,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
-/** Upper bound for a single imported/shared PDF, so a hostile or broken provider cannot fill the phone. */
-private const val MAX_IMPORT_BYTES = 200L * 1024 * 1024
 private val PDF_BACKUP = Regex("([a-f0-9-]{36}\\.pdf)\\.backup-[a-f0-9-]{36}")
 
 /** Owns the document files (filesDir/documents) and their database rows. */
@@ -44,6 +47,9 @@ class DocumentRepository(
 
     /** Serialises operations that swap a PDF file and its database row. */
     private val contentMutex = Mutex()
+
+    /** Shared across activity instances; an outside share cannot open a second input stream. */
+    internal val externalImportWorker = Mutex()
 
     val totals = documentDao.observeTotals()
     val summaries: Flow<List<DocumentSummary>> = documentDao.observeSummaries()
@@ -71,40 +77,46 @@ class DocumentRepository(
         return documentDao.idsMatchingText(escaped)
     }
 
-    /** Copies a PDF chosen by the user (or opened from another app) into the library. */
+    /** Copies a PDF chosen in the in-app picker under the normal per-file limit. */
     suspend fun importFromUri(uri: Uri, name: String?, source: String, folderId: Long? = null): DocumentEntity? =
-        withContext(Dispatchers.IO) {
-            try {
-                withPendingOutput(newOutputFile()) {
-                    val reported = querySize(uri)
-                    if (reported != null && reported > MAX_IMPORT_BYTES) throw ImportTooLargeException()
-                    val input = context.contentResolver.openInputStream(uri) ?: return@withPendingOutput null
-                    var total = 0L
-                    input.use { stream ->
-                        file.outputStream().use { out ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = stream.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                if (total > MAX_IMPORT_BYTES) throw ImportTooLargeException()
-                                out.write(buffer, 0, read)
-                            }
-                        }
-                    }
-                    if (total == 0L || !looksLikePdf(file)) return@withPendingOutput null
-                    val displayName = name ?: queryDisplayName(uri) ?: Formatters.defaultScanName(System.currentTimeMillis())
-                    commit { registerOutput(file, Formatters.stripPdfExtension(displayName), source, folderId) }
+        importPdf(uri, name, source, folderId, batch = null)
+
+    /** Outside shares also spend one drain's aggregate byte budget. */
+    internal suspend fun importExternalPdf(uri: Uri, batch: PdfImportBudget): DocumentEntity? =
+        importPdf(uri, null, DocumentEntity.SOURCE_IMPORT, folderId = null, batch = batch)
+
+    private suspend fun importPdf(
+        uri: Uri,
+        name: String?,
+        source: String,
+        folderId: Long?,
+        batch: PdfImportBudget?,
+    ): DocumentEntity? = withContext(Dispatchers.IO) {
+        try {
+            withPendingOutput(newOutputFile()) {
+                val reported = querySize(uri)
+                if (reported != null && reported > MAX_PDF_IMPORT_BYTES) throw ImportTooLargeException()
+                if (reported != null && batch != null && reported > batch.remaining) throw PdfImportBatchLimit()
+                val input = context.contentResolver.openInputStream(uri) ?: return@withPendingOutput null
+                val total = input.use { stream ->
+                    file.outputStream().use { out -> copyBoundedPdfImport(stream, out, batch) }
                 }
-            } catch (error: ImportTooLargeException) {
-                throw error
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                null
+                if (total == 0L || !looksLikePdf(file)) return@withPendingOutput null
+                val displayName = name ?: queryDisplayName(uri) ?: Formatters.defaultScanName(System.currentTimeMillis())
+                commit { registerOutput(file, Formatters.stripPdfExtension(displayName), source, folderId) }
             }
+        } catch (error: PdfImportFileLimit) {
+            throw ImportTooLargeException()
+        } catch (error: ImportTooLargeException) {
+            throw error
+        } catch (error: PdfImportBatchLimit) {
+            throw error
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
         }
+    }
 
     /** Size reported by the provider, or null when it does not expose one. */
     private fun querySize(uri: Uri): Long? = try {
@@ -116,7 +128,7 @@ class DocumentRepository(
         null
     }
 
-    class ImportTooLargeException : Exception("The file is larger than the ${MAX_IMPORT_BYTES / (1024 * 1024)} MB import limit.")
+    class ImportTooLargeException : Exception("The file is larger than the ${MAX_PDF_IMPORT_BYTES / (1024 * 1024)} MB import limit.")
 
     /** Registers a PDF that already sits in the documents folder. */
     suspend fun registerOutput(
@@ -220,6 +232,12 @@ class DocumentRepository(
 
     suspend fun setOcrText(id: Long, text: String) =
         documentDao.setOcrText(id, text, TextSearch.normalize(text))
+
+    /** A background job must not overwrite manual OCR or an updated source document. */
+    internal suspend fun setOcrTextIfUnchanged(expected: DocumentEntity, text: String): Boolean =
+        documentDao.setOcrTextIfUnchanged(
+            expected.id, text, TextSearch.normalize(text), expected.fileName, expected.updatedAt, expected.ocrText,
+        ) == 1
 
     suspend fun moveToFolder(ids: List<Long>, folderId: Long?) {
         if (ids.isNotEmpty()) documentDao.moveToFolder(ids, folderId)

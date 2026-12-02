@@ -12,14 +12,19 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
+import aktarjabed.com.jaascanner.core.ExternalPdfQueue
+import aktarjabed.com.jaascanner.core.MAX_EXTERNAL_PDFS_OUTSTANDING
+import aktarjabed.com.jaascanner.core.MAX_EXTERNAL_PDFS_PER_REQUEST
+import aktarjabed.com.jaascanner.core.PdfImportBatchLimit
+import aktarjabed.com.jaascanner.core.PdfImportBudget
 import aktarjabed.com.jaascanner.data.AppSettings
 import aktarjabed.com.jaascanner.data.DocumentRepository.ImportTooLargeException
 import aktarjabed.com.jaascanner.data.LockGrace
-import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.nav.ScreenNavigation
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** One of these per screen on the back stack, so a screen's ViewModels die when it is popped. */
@@ -49,13 +54,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private var lockEnabled = false
     private var lockGraceMs = LockGrace.Seconds30.milliseconds
     private var stoppedAtMs = 0L
+    private var activityStarted = false
 
-    /**
-     * PDFs handed to us by another app while JAScanner is locked or still checking settings.
-     * A ViewModel survives rotation, so the URIs are held here rather than in the Activity. Nothing
-     * is copied into the library until [lockState] is [LockState.Unlocked].
-     */
-    private val pendingExternalUris = mutableListOf<Uri>()
+    /** Holds short-lived grants across rotation and while the app is waiting for unlock. */
+    private val pendingExternal = ExternalPdfQueue<Uri>()
+    private var externalImportJob: Job? = null
+    private var externalIntakeLimited = false
 
     var settings by mutableStateOf<AppSettings?>(null)
         private set
@@ -109,59 +113,96 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openExternalPdf(uri: Uri) = openExternalPdfs(listOf(uri))
 
-    /** Queues everything the share sheet or a file manager handed us until the app is unlocked. */
-    fun openExternalPdfs(uris: List<Uri>) {
+    /** Enqueues a bounded number of outside shares; a locked or stopped activity opens no new PDF. */
+    fun openExternalPdfs(uris: Collection<Uri>, intakeLimited: Boolean = false) {
         if (uris.isEmpty()) return
-        if (lockState != LockState.Unlocked) {
-            pendingExternalUris.addAll(uris)
-            return
-        }
-        importExternal(uris)
+        val busy = pendingExternal.offer(uris.take(MAX_EXTERNAL_PDFS_PER_REQUEST))
+        externalIntakeLimited = externalIntakeLimited || intakeLimited || busy || uris.size > MAX_EXTERNAL_PDFS_PER_REQUEST
+        drainPendingImports()
     }
 
-    private fun importExternal(uris: List<Uri>) {
-        val openImported = navigation.onExternalImport()
-        viewModelScope.launch {
-            var imported = 0
-            var unreadable = 0
-            var tooLarge = 0
-            var firstImportedId: Long? = null
-            for (uri in uris) {
-                try {
-                    val document = container.documents.importFromUri(uri, null, DocumentEntity.SOURCE_IMPORT)
-                    if (document == null) {
-                        unreadable++
-                    } else {
-                        imported++
-                        if (firstImportedId == null) firstImportedId = document.id
-                        if (container.settings.settings.first().autoOcr) {
-                            container.ocrIndexer.indexInBackground(document.id)
-                        }
-                    }
-                } catch (error: ImportTooLargeException) {
-                    tooLarge++
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    unreadable++
-                }
-            }
-            val parts = mutableListOf<String>()
-            if (imported == 1) parts += "Imported 1 PDF."
-            if (imported > 1) parts += "Imported $imported PDFs."
-            if (unreadable > 0) parts += "$unreadable file(s) could not be read as PDFs."
-            if (tooLarge > 0) parts += "$tooLarge file(s) were over the 200 MB import limit."
-            if (parts.isNotEmpty()) container.messenger.post(parts.joinToString(" "))
-            if (imported == 1) firstImportedId?.let(openImported)
-        }
-    }
-
-    /** Imports anything that arrived while locked, once the lock is gone. */
     private fun drainPendingImports() {
-        if (lockState != LockState.Unlocked || pendingExternalUris.isEmpty()) return
-        val queued = pendingExternalUris.toList()
-        pendingExternalUris.clear()
-        importExternal(queued)
+        if (!activityStarted || lockState != LockState.Unlocked || externalImportJob != null || !pendingExternal.hasPending) return
+
+        // Assign before launch: even a coroutine that completes without suspending clears this
+        // slot exactly once, rather than leaving a completed Job masquerading as an active drain.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val worker = container.documents.externalImportWorker
+            if (!worker.tryLock()) {
+                pendingExternal.clearPending()
+                externalIntakeLimited = false
+                externalImportJob = null
+                container.messenger.post("Another PDF import is open. Share these files again when it finishes.")
+                return@launch
+            }
+            try {
+                importQueuedPdfs(navigation.onExternalImport())
+            } finally {
+                worker.unlock()
+                externalImportJob = null
+                drainPendingImports()
+            }
+        }
+        externalImportJob = job
+        job.start()
+    }
+
+    private suspend fun importQueuedPdfs(openImported: (Long) -> Unit) {
+        val budget = PdfImportBudget()
+        var imported = 0
+        var unreadable = 0
+        var tooLarge = 0
+        var exceedsBatch = 0
+        var firstImportedId: Long? = null
+        var attempted = 0
+        var batchCountLimited = 0
+        val autoOcr = settings?.autoOcr == true
+        while (activityStarted && lockState == LockState.Unlocked) {
+            if (attempted >= MAX_EXTERNAL_PDFS_OUTSTANDING) {
+                batchCountLimited = pendingExternal.clearPending()
+                break
+            }
+            val uri = pendingExternal.next() ?: break
+            attempted++
+            try {
+                if (budget.remaining == 0L) {
+                    exceedsBatch++
+                    continue
+                }
+                val document = container.documents.importExternalPdf(uri, budget)
+                if (document == null) {
+                    unreadable++
+                    continue
+                }
+                imported++
+                if (firstImportedId == null) firstImportedId = document.id
+                // Indexing is best-effort after the durable import; its shared worker is bounded.
+                if (autoOcr) container.ocrIndexer.indexInBackground(document.id)
+            } catch (error: ImportTooLargeException) {
+                tooLarge++
+            } catch (error: PdfImportBatchLimit) {
+                exceedsBatch++
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                pendingExternal.finish()
+            }
+        }
+        val parts = mutableListOf<String>()
+        if (imported == 1) parts += "Imported 1 PDF."
+        if (imported > 1) parts += "Imported $imported PDFs."
+        if (unreadable > 0) parts += "$unreadable file(s) could not be read as PDFs."
+        if (tooLarge > 0) parts += "$tooLarge file(s) were over the 200 MiB per-file limit."
+        if (exceedsBatch > 0) parts += "$exceedsBatch file(s) did not fit the 400 MiB batch limit. Share them separately."
+        if (batchCountLimited > 0) parts += "$batchCountLimited file(s) went over the $MAX_EXTERNAL_PDFS_OUTSTANDING-file batch limit. Share them separately."
+        if (externalIntakeLimited) {
+            parts += "Some files were not queued. Share up to $MAX_EXTERNAL_PDFS_PER_REQUEST PDFs at a time ($MAX_EXTERNAL_PDFS_OUTSTANDING outstanding)."
+            externalIntakeLimited = false
+        }
+        if (parts.isNotEmpty()) container.messenger.post(parts.joinToString(" "))
+        if (imported == 1 && activityStarted && lockState == LockState.Unlocked && !pendingExternal.hasPending) {
+            firstImportedId?.let(openImported)
+        }
     }
 
     fun requestJump(documentId: Long, page: Int) {
@@ -194,6 +235,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onActivityStopped() {
+        activityStarted = false
         stoppedAtMs = SystemClock.elapsedRealtime()
         // "Immediately" has no grace window: lock as soon as the app leaves the foreground.
         if (lockState == LockState.Unlocked && lockEnabled && lockGraceMs == 0L) lock()
@@ -204,6 +246,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         if (lockEnabled && lockState == LockState.Unlocked && stoppedAtMs != 0L && lockGraceMs > 0L && away >= lockGraceMs) {
             lock()
         }
+        activityStarted = true
+        stoppedAtMs = 0
+        drainPendingImports()
     }
 
     private fun lock() {
@@ -219,6 +264,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     override fun onCleared() {
         // App-scoped saves may still call back after the activity has finished.
+        pendingExternal.clearPending()
         navigation.clear()
         owners.values.forEach { it.viewModelStore.clear() }
         owners.clear()

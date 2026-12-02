@@ -1,14 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Original glyph: a page with a folded corner and a scan line, inside the 66dp safe zone. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M36,26 h22 l14,14 v42 h-36 z" />
-    <path
-        android:fillColor="#FFFFC107"
-        android:pathData="M30,52 h48 v5 h-48 z" />
+<!-- JAScanner scan mark. The glyph stays in the adaptive-icon safe circle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.74" android:scaleY="0.74">
+        <path android:pathData="M25,37 V27 Q25,23 29,23 H40 M83,71 V81 Q83,85 79,85 H68" android:strokeColor="#FFFFFF" android:strokeWidth="4.5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M38,31 H59 L72,44 V73 Q72,77 68,77 H38 Q34,77 34,73 V35 Q34,31 38,31 Z M59,31 V42 Q59,44 61,44 H72" android:strokeColor="#FFFFFF" android:strokeWidth="3.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M43,65 H62" android:strokeColor="#FFFFFF" android:strokeWidth="3.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M28.5,56 H79.5" android:strokeColor="#FFC107" android:strokeWidth="4.8" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
 </vector>
