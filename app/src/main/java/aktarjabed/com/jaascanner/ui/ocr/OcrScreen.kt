@@ -3,6 +3,7 @@ package aktarjabed.com.jaascanner.ui.ocr
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,11 +32,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import aktarjabed.com.jaascanner.container
 import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.data.OcrLanguage
@@ -43,7 +48,10 @@ import aktarjabed.com.jaascanner.data.ShareHelper
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,24 +64,55 @@ fun OcrScreen(app: AppViewModel, documentId: Long?) {
     val vm = containerViewModel { OcrViewModel(it, documentId) }
     val state by vm.state.collectAsStateWithLifecycle()
     val document = state.document
+    val exportDraft: OcrTextExportDraft = viewModel()
+    val resultText = state.plainText.takeIf {
+        !state.running && state.error == null && state.resultSource != OcrSource.None && it.isNotBlank()
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.readImage(context, uri)
     }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = exportDraft.text
+        exportDraft.text = null
         if (uri != null) {
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    try {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(state.plainText.toByteArray(Charsets.UTF_8)) }
-                        true
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        false
+            // Use the exact result selected before launching the document picker. The screen can
+            // be recreated or show a different OCR run by the time the picker returns.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val resolver = context.contentResolver
+                var complete = false
+                try {
+                    if (text == null) {
+                        container.messenger.post("Read the text again before saving.")
+                        return@launch
+                    }
+                    withContext(Dispatchers.IO) {
+                        val output = resolver.openOutputStream(uri, "wt")
+                            ?: error("The document provider returned no output stream.")
+                        output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                            for (offset in text.indices step 8_192) {
+                                ensureActive()
+                                writer.write(text, offset, minOf(8_192, text.length - offset))
+                            }
+                        }
+                        complete = true
+                    }
+                    container.messenger.post("Text file saved.")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    container.messenger.post("Could not save the text file.")
+                } finally {
+                    if (!complete) withContext(NonCancellable + Dispatchers.IO) {
+                        // This URI was created by the picker for this export, so only delete
+                        // that new incomplete document. Some providers do not allow deletion.
+                        try {
+                            DocumentsContract.deleteDocument(resolver, uri)
+                        } catch (_: Exception) {
+                            Unit
+                        }
                     }
                 }
-                container.messenger.post(if (saved) "Text file saved." else "Could not save the text file.")
             }
         }
     }
@@ -144,24 +183,30 @@ fun OcrScreen(app: AppViewModel, documentId: Long?) {
                 Text("No text was found. Try the other script, or scan again in better light.")
             }
 
-            if (state.plainText.isNotBlank()) {
+            if (resultText != null) {
                 SelectionContainer {
                     Text(state.displayText, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
-                        copyToClipboard(context, state.plainText)
+                        copyToClipboard(context, resultText)
                         container.messenger.post("Text copied.")
                     }) { Text("Copy") }
                     TextButton(onClick = {
-                        if (!ShareHelper.shareText(context, state.plainText)) {
+                        if (!ShareHelper.shareText(context, resultText)) {
                             container.messenger.post("No app can share text on this device.")
                         }
                     }) { Text("Share") }
                     TextButton(onClick = {
                         val base = document?.name ?: "Text from picture"
-                        saveLauncher.launch(Formatters.safeFileName(base) + ".txt")
-                    }) { Text("Save .txt") }
+                        exportDraft.text = resultText
+                        try {
+                            saveLauncher.launch(Formatters.safeFileName(base) + ".txt")
+                        } catch (_: Exception) {
+                            exportDraft.text = null
+                            container.messenger.post("Could not open the text file picker.")
+                        }
+                    }, enabled = exportDraft.text == null) { Text("Save .txt") }
                 }
                 if (document != null) {
                     val fromDocument = state.resultSource == OcrSource.Document
@@ -190,6 +235,11 @@ fun OcrScreen(app: AppViewModel, documentId: Long?) {
             }
         }
     }
+}
+
+/** Retain the pending text across rotation without writing potentially sensitive OCR into a Bundle. */
+internal class OcrTextExportDraft : ViewModel() {
+    var text by mutableStateOf<String?>(null)
 }
 
 private fun copyToClipboard(context: Context, text: String) {

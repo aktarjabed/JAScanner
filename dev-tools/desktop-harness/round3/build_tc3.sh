@@ -59,7 +59,7 @@ require_file "$ANDROID_JAR"
 
 rm -rf "$T/src" "$T/out"
 mkdir -p "$T/src" "$T/out"
-for f in pdf/PdfTextLayer pdf/PdfBookmarks pdf/PdfNotes pdf/PdfImageCompress pdf/PdfTools pdf/SystemFonts core/FontGuess core/PdfCoordinateMapper core/CardLayout core/PageList; do
+for f in pdf/PdfTextLayer pdf/PdfBookmarks pdf/PdfNotes pdf/PdfImageCompress pdf/PdfTools pdf/PdfTextExtractor pdf/SystemFonts core/FontGuess core/PdfCoordinateMapper core/CardLayout core/PageList; do
   sed -e 's/com\.tom_roush\.pdfbox/org.apache.pdfbox/g' -e '/graphics\.image\.JPEGFactory/d' "$R/$f.kt" > "$T/src/$(echo "$f" | tr / _).kt"
 done
 

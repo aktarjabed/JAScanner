@@ -4,11 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import aktarjabed.com.jaascanner.core.awaitResult
+import aktarjabed.com.jaascanner.core.withOwnedResource
 import aktarjabed.com.jaascanner.data.OcrLanguage
 import aktarjabed.com.jaascanner.pdf.ImageDecoding
 import aktarjabed.com.jaascanner.pdf.PdfPageRenderer
 import aktarjabed.com.jaascanner.pdf.RecognisedLine
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
@@ -16,6 +18,8 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** The text of one page and where each line of it sits (fractions of the page, v downwards). */
@@ -32,19 +36,21 @@ class OcrEngine {
     suspend fun recognizeBitmap(bitmap: Bitmap, language: OcrLanguage): String {
         val recognizer = createRecognizer(language)
         try {
-            return recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitResult().text
+            return processBitmap(recognizer, bitmap).text
         } finally {
             recognizer.close()
         }
     }
 
     suspend fun recognizeImage(context: Context, uri: Uri, language: OcrLanguage): String {
-        val bitmap = withContext(Dispatchers.IO) { ImageDecoding.decode(context, uri, maxSide = 2400) }
-        try {
-            return recognizeBitmap(bitmap, language)
-        } finally {
-            bitmap.recycle()
+        val text = withOwnedResource(
+            dispatcher = Dispatchers.IO,
+            acquire = { ImageDecoding.decode(context, uri, maxSide = 2400) },
+            release = { it.recycle() },
+        ) { bitmap ->
+            recognizeBitmap(bitmap, language)
         }
+        return checkNotNull(text)
     }
 
     /** Recognises the first [maxPages] pages of a PDF, returning one string per page. */
@@ -61,19 +67,23 @@ class OcrEngine {
         language: OcrLanguage,
         maxPages: Int,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): List<OcrPage> {
-        val renderer = PdfPageRenderer.open(file) ?: return emptyList()
+    ): List<OcrPage> = withOwnedResource(
+        dispatcher = Dispatchers.IO,
+        acquire = { PdfPageRenderer.open(file) },
+        release = { it.release() },
+    ) { renderer ->
         val recognizer = createRecognizer(language)
         try {
-            val total = minOf(renderer.pageCount, maxPages)
+            val total = minOf(renderer.pageCount, maxPages).coerceAtLeast(0)
             val pages = ArrayList<OcrPage>(total)
             for (index in 0 until total) {
+                currentCoroutineContext().ensureActive()
                 val bitmap = renderer.render(index, OCR_WIDTH_PX)
                 if (bitmap == null) {
                     pages.add(OcrPage("", emptyList()))
                 } else {
                     try {
-                        val result = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitResult()
+                        val result = processBitmap(recognizer, bitmap)
                         val width = bitmap.width.toFloat()
                         val height = bitmap.height.toFloat()
                         val lines = result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
@@ -93,11 +103,21 @@ class OcrEngine {
                 }
                 onProgress(index + 1, total)
             }
-            return pages
+            pages
         } finally {
             recognizer.close()
-            withContext(NonCancellable) { renderer.release() }
         }
+    }.orEmpty()
+
+    private suspend fun processBitmap(recognizer: TextRecognizer, bitmap: Bitmap): Text {
+        currentCoroutineContext().ensureActive()
+        // The coroutine cannot cancel the ML Kit task itself. Let an already-started page finish
+        // before recycling its input or closing the recognizer, then stop before publishing it.
+        val text = withContext(NonCancellable) {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitResult()
+        }
+        currentCoroutineContext().ensureActive()
+        return text
     }
 
     private companion object {

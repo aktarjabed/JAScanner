@@ -22,6 +22,9 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE id = :id")
     suspend fun get(id: Long): DocumentEntity?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM documents WHERE fileName = :fileName)")
+    suspend fun referencesFile(fileName: String): Boolean
+
     @Query("SELECT * FROM documents WHERE id IN (:ids)")
     suspend fun getMany(ids: List<Long>): List<DocumentEntity>
 
@@ -73,6 +76,12 @@ interface FolderDao {
 
     @Query("SELECT COUNT(*) FROM folders WHERE id = :id")
     suspend fun countWithId(id: Long): Int
+
+    @Query("SELECT * FROM folders WHERE id = :id")
+    suspend fun getFolder(id: Long): FolderEntity?
+
+    @Query("SELECT * FROM folders WHERE parentId IS :parentId")
+    suspend fun siblings(parentId: Long?): List<FolderEntity>
 
     @Insert
     suspend fun insert(folder: FolderEntity): Long

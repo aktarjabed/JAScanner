@@ -59,8 +59,10 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -216,18 +218,26 @@ private fun CreateTab() {
                     if (sharing) return@OutlinedButton
                     sharing = true
                     scope.launch {
+                        // Stage with a unique source name. ShareHelper creates an independent
+                        // copy for the chooser; the raw source is never needed after that.
+                        val source = File(File(context.cacheDir, "share"), "qr-${UUID.randomUUID()}.png")
                         try {
-                            val file = withContext(Dispatchers.IO) {
-                                File(context.cacheDir, "qr-code.png").also { target ->
-                                    target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            withContext(Dispatchers.IO) {
+                                val directory = requireNotNull(source.parentFile)
+                                directory.mkdirs()
+                                check(directory.isDirectory)
+                                source.outputStream().use { output ->
+                                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
                                 }
+                                check(source.length() > 0)
                             }
-                            ShareHelper.sharePng(context, file, "JAScanner QR code")
+                            ShareHelper.sharePng(context, source, "JAScanner QR code")
                         } catch (error: CancellationException) {
                             throw error
-                        } catch (error: Exception) {
+                        } catch (_: Exception) {
                             container.messenger.post("Could not share the QR code.")
                         } finally {
+                            withContext(NonCancellable + Dispatchers.IO) { runCatching { source.delete() } }
                             sharing = false
                         }
                     }

@@ -3,6 +3,8 @@ package aktarjabed.com.jaascanner.ui.pages
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
+import aktarjabed.com.jaascanner.core.optionalAfterSave
+import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.core.PageEntry
 import aktarjabed.com.jaascanner.core.PageList
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
@@ -117,24 +119,30 @@ class PagesViewModel(
         if (current.saving || !current.changed) return
         mutableState.update { it.copy(saving = true) }
         container.appScope.launch {
-            val target = container.documents.newOutputFile()
             try {
-                val plan = current.entries.map { PagePlan(it.source, it.rotation) }
-                PdfTools.rearrange(container.documents.fileOf(document), plan, target)
-                val saved = container.documents.registerOutput(
-                    file = target,
-                    name = document.name + " (pages changed)",
-                    source = DocumentEntity.SOURCE_TOOL,
-                    folderId = document.folderId,
-                )
-                if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(saved.id)
-                container.messenger.post("Saved as a new copy with ${saved.pageCount} pages. The original is unchanged.")
-                withContext(Dispatchers.Main) { onSaved(saved.id) }
+                withPendingOutput(container.documents.newOutputFile()) {
+                    val target = file
+                    val plan = current.entries.map { PagePlan(it.source, it.rotation) }
+                    PdfTools.rearrange(container.documents.fileOf(document), plan, target)
+                    val saved = commit {
+                        container.documents.registerOutput(
+                            file = target,
+                            name = document.name + " (pages changed)",
+                            source = DocumentEntity.SOURCE_TOOL,
+                            folderId = document.folderId,
+                        )
+                    }
+                    val indexed = optionalAfterSave {
+                        if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(saved.id)
+                    }
+                    container.messenger.post("Saved as a new copy with ${saved.pageCount} pages. The original is unchanged." + if (indexed) "" else " Automatic text indexing could not start.")
+                    optionalAfterSave { withContext(Dispatchers.Main) { onSaved(saved.id) } }
+                }
             } catch (error: CancellationException) {
-                target.delete()
                 throw error
-            } catch (error: Throwable) {
-                target.delete()
+            } catch (error: Exception) {
+                container.messenger.post(error.toUserMessage())
+            } catch (error: OutOfMemoryError) {
                 container.messenger.post(error.toUserMessage())
             } finally {
                 mutableState.update { it.copy(saving = false) }

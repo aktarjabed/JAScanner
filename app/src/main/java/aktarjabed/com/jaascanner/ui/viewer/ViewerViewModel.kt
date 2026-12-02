@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,7 +66,16 @@ class ViewerViewModel(
     private var panelJob: Job? = null
 
     init {
-        viewModelScope.launch { load() }
+        viewModelScope.launch {
+            try {
+                load()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update { it.copy(loading = false, unreadable = true) }
+                container.messenger.post(error.toUserMessage())
+            }
+        }
     }
 
     private suspend fun load() {
@@ -89,9 +100,40 @@ class ViewerViewModel(
             mutableState.update { it.copy(loading = false, unreadable = true) }
             return
         }
+        publishSource(document, resetPanel = false)
+    }
+
+    /** Run only in viewModelScope on Main, so publication and onCleared cannot interleave. */
+    private suspend fun publishSource(document: DocumentEntity, resetPanel: Boolean) {
         val source = PdfPageSource.open(container.documents.fileOf(document))
-        mutableState.update {
-            it.copy(document = document, source = source, loading = false, unreadable = source == null)
+        var published = false
+        try {
+            currentCoroutineContext().ensureActive()
+            val old = mutableState.value.source
+            if (resetPanel) {
+                pageTexts = null
+                extraction?.cancel()
+                extraction = null
+                searchJob?.cancel()
+                panelJob?.cancel()
+            }
+            mutableState.update {
+                val fresh = it.copy(document = document, source = source, loading = false, unreadable = source == null)
+                if (!resetPanel) fresh else fresh.copy(
+                    searchMatches = emptyList(),
+                    searchIndex = 0,
+                    searching = false,
+                    hasTextLayer = null,
+                    bookmarks = emptyList(),
+                    notes = emptyList(),
+                    panelLoading = false,
+                )
+            }
+            published = true
+            old?.release()
+            if (resetPanel && source != null && viewModelScope.isActive) loadPanel()
+        } finally {
+            if (!published) source?.release()
         }
     }
 
@@ -166,19 +208,23 @@ class ViewerViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                ensureActive()
                 extraction = null
-                emptyList()
+                mutableState.update { it.copy(searching = false) }
+                container.messenger.post(error.toUserMessage())
+                return@launch
             }
-            val matches = PdfTextExtractor.pagesContaining(texts, query)
-            // Cancellation can arrive while the non-suspending match search above is running; do
-            // not publish those results over the next query's freshly cleared state.
+            val (matches, hasText) = withContext(Dispatchers.Default) {
+                PdfTextExtractor.pagesContaining(texts, query) to texts.any { it.isNotBlank() }
+            }
+            // Do not publish these results over the next query's freshly cleared state.
             ensureActive()
             mutableState.update {
                 it.copy(
                     searching = false,
                     searchMatches = matches,
                     searchIndex = 0,
-                    hasTextLayer = texts.any { page -> page.isNotBlank() },
+                    hasTextLayer = hasText,
                 )
             }
         }
@@ -225,13 +271,13 @@ class ViewerViewModel(
      * document. The new file is checked first; if anything fails the document stays as it was.
      */
     private fun change(done: String, work: suspend (source: File, target: File) -> Unit) {
-        container.appScope.launch {
+        container.appScope.launch(Dispatchers.Main.immediate) {
             // Bookmarks and comments rewrite the same PDF. Serialise them so two quick taps
             // cannot both read the old file and overwrite each other, and read the latest
             // document only once it is this operation's turn.
             changeMutex.withLock {
                 val document = mutableState.value.document ?: return@withLock
-                mutableState.update { it.copy(panelBusy = true) }
+                if (viewModelScope.isActive) mutableState.update { it.copy(panelBusy = true) }
                 val target = container.documents.newOutputFile()
                 try {
                     work(container.documents.fileOf(document), target)
@@ -240,27 +286,18 @@ class ViewerViewModel(
                         container.messenger.post("That change could not be saved. The document is unchanged.")
                         return@withLock
                     }
-                    val fresh = PdfPageSource.open(container.documents.fileOf(updated))
-                    val old = mutableState.value.source
-                    pageTexts = null
-                    extraction = null
-                    searchJob?.cancel()
-                    panelJob?.cancel()
-                    mutableState.update {
-                        it.copy(
-                            document = updated,
-                            source = fresh,
-                            unreadable = fresh == null,
-                            searchMatches = emptyList(),
-                            searchIndex = 0,
-                            searching = false,
-                            hasTextLayer = null,
-                            bookmarks = emptyList(),
-                            notes = emptyList(),
-                        )
-                    }
-                    old?.release()
-                    if (fresh != null) loadPanel()
+                    // Commit belongs to the app scope, but replacement renderers belong to the
+                    // viewer. Awaiting this refresh also keeps successive mutations in order;
+                    // closing the viewer cancels the refresh without undoing a committed change.
+                    viewModelScope.launch {
+                        try {
+                            publishSource(updated, resetPanel = true)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            container.messenger.post("Change saved. Reopen the document to see it.")
+                        }
+                    }.join()
                     container.messenger.post(done)
                 } catch (error: CancellationException) {
                     target.delete()
@@ -269,7 +306,7 @@ class ViewerViewModel(
                     target.delete()
                     container.messenger.post(error.toUserMessage())
                 } finally {
-                    mutableState.update { it.copy(panelBusy = false) }
+                    if (viewModelScope.isActive) mutableState.update { it.copy(panelBusy = false) }
                 }
             }
         }
@@ -296,6 +333,7 @@ class ViewerViewModel(
 
     override fun onCleared() {
         val source = mutableState.value.source ?: return
+        mutableState.update { it.copy(source = null) }
         container.appScope.launch { source.release() }
     }
 }

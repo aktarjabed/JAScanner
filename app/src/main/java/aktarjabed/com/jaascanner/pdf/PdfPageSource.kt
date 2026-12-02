@@ -2,8 +2,12 @@ package aktarjabed.com.jaascanner.pdf
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import aktarjabed.com.jaascanner.core.withOwnedResource
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -18,6 +22,9 @@ class PdfPageSource private constructor(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    // Guarded by the cache monitor together with publication of rendered pages.
+    private var released = false
+
     val pageCount: Int get() = sizes.size
 
     /** Height divided by width of the page as displayed. */
@@ -29,15 +36,28 @@ class PdfPageSource private constructor(
     suspend fun render(index: Int, widthPx: Int): Bitmap? {
         val width = widthPx.coerceIn(MIN_WIDTH_PX, MAX_WIDTH_PX)
         val key = "$index:$width"
-        cache.get(key)?.let { return it }
+        synchronized(cache) {
+            if (released) return null
+            cache.get(key)?.let { return it }
+        }
         val bitmap = renderer.render(index, width) ?: return null
-        cache.put(key, bitmap)
-        return bitmap
+        synchronized(cache) {
+            if (released) {
+                bitmap.recycle()
+                return null
+            }
+            cache.put(key, bitmap)
+            return bitmap
+        }
     }
 
     suspend fun release() {
-        withContext(NonCancellable) { renderer.release() }
-        cache.evictAll()
+        synchronized(cache) {
+            released = true
+            // Published bitmaps can still be displayed by Compose; drop references, not pixels.
+            cache.evictAll()
+        }
+        withContext(NonCancellable + Dispatchers.IO) { renderer.release() }
     }
 
     companion object {
@@ -47,14 +67,18 @@ class PdfPageSource private constructor(
         private const val DEFAULT_RATIO = 1.414f
 
         /** Returns null if the file cannot be opened (damaged, or password-protected). */
-        suspend fun open(file: File): PdfPageSource? {
-            val renderer = PdfPageRenderer.open(file) ?: return null
-            if (renderer.pageCount == 0) {
-                renderer.release()
-                return null
+        suspend fun open(file: File): PdfPageSource? = withOwnedResource(
+            dispatcher = Dispatchers.IO,
+            acquire = { PdfPageRenderer.open(file) },
+            release = { it.release() },
+            transferOnSuccess = true,
+        ) { renderer ->
+            if (renderer.pageCount == 0) return@withOwnedResource null
+            val sizes = List(renderer.pageCount) { index ->
+                currentCoroutineContext().ensureActive()
+                renderer.pageSize(index) ?: PageSizePt(595, 842)
             }
-            val sizes = List(renderer.pageCount) { index -> renderer.pageSize(index) ?: PageSizePt(595, 842) }
-            return PdfPageSource(renderer, sizes)
+            PdfPageSource(renderer, sizes)
         }
     }
 }

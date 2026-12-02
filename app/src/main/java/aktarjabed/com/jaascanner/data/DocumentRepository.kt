@@ -5,9 +5,11 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
+import aktarjabed.com.jaascanner.core.FileReplacement
 import aktarjabed.com.jaascanner.core.FolderNames
 import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.core.TextSearch
+import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.data.db.AppDatabase
 import aktarjabed.com.jaascanner.data.db.DocumentDao
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
@@ -18,6 +20,9 @@ import aktarjabed.com.jaascanner.pdf.PdfPageRenderer
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +31,7 @@ import kotlinx.coroutines.withContext
 
 /** Upper bound for a single imported/shared PDF, so a hostile or broken provider cannot fill the phone. */
 private const val MAX_IMPORT_BYTES = 200L * 1024 * 1024
+private val PDF_BACKUP = Regex("([a-f0-9-]{36}\\.pdf)\\.backup-[a-f0-9-]{36}")
 
 /** Owns the document files (filesDir/documents) and their database rows. */
 class DocumentRepository(
@@ -68,40 +74,34 @@ class DocumentRepository(
     /** Copies a PDF chosen by the user (or opened from another app) into the library. */
     suspend fun importFromUri(uri: Uri, name: String?, source: String, folderId: Long? = null): DocumentEntity? =
         withContext(Dispatchers.IO) {
-            val target = newOutputFile()
             try {
-                // Refuse a known-huge file before copying it at all. Providers that do not report
-                // a size are still bounded by the streaming cap below.
-                val reported = querySize(uri)
-                if (reported != null && reported > MAX_IMPORT_BYTES) throw ImportTooLargeException()
-                val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
-                var total = 0L
-                input.use { stream ->
-                    target.outputStream().use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = stream.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            if (total > MAX_IMPORT_BYTES) throw ImportTooLargeException()
-                            out.write(buffer, 0, read)
+                withPendingOutput(newOutputFile()) {
+                    val reported = querySize(uri)
+                    if (reported != null && reported > MAX_IMPORT_BYTES) throw ImportTooLargeException()
+                    val input = context.contentResolver.openInputStream(uri) ?: return@withPendingOutput null
+                    var total = 0L
+                    input.use { stream ->
+                        file.outputStream().use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = stream.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_IMPORT_BYTES) throw ImportTooLargeException()
+                                out.write(buffer, 0, read)
+                            }
                         }
                     }
+                    if (total == 0L || !looksLikePdf(file)) return@withPendingOutput null
+                    val displayName = name ?: queryDisplayName(uri) ?: Formatters.defaultScanName(System.currentTimeMillis())
+                    commit { registerOutput(file, Formatters.stripPdfExtension(displayName), source, folderId) }
                 }
-                if (total == 0L || !looksLikePdf(target)) {
-                    target.delete()
-                    return@withContext null
-                }
-                val displayName = name ?: queryDisplayName(uri) ?: Formatters.defaultScanName(System.currentTimeMillis())
-                registerOutput(target, Formatters.stripPdfExtension(displayName), source, folderId)
             } catch (error: ImportTooLargeException) {
-                target.delete()
                 throw error
             } catch (error: CancellationException) {
-                target.delete()
                 throw error
-            } catch (error: Exception) {
-                target.delete()
+            } catch (_: Exception) {
                 null
             }
         }
@@ -140,69 +140,68 @@ class DocumentRepository(
     }
 
     /**
-     * Swaps the content of [document] for [newFile] (a PDF already inside the documents folder), for
-     * small changes such as a bookmark. The new file must open and keep the page count; otherwise it
-     * is deleted and the original is left exactly as it was.
-     *
-     * The old file is kept under a temporary name until the database update commits. If anything
-     * fails first, the old file is restored, so a crash or a database error cannot leave metadata
-     * describing a PDF that is no longer on disk. Writers are serialised so two changes cannot
-     * both read the same original and overwrite one another.
+     * Installs a complete, validated replacement with a single atomic same-directory rename.
+     * The old path never disappears during the swap. A rollback copy stays until Room commits.
      */
     suspend fun replaceContent(document: DocumentEntity, newFile: File): DocumentEntity? =
         withContext(Dispatchers.IO) {
-            val pages = PdfPageRenderer.pageCountOrZero(newFile)
-            if (pages == 0 || (document.pageCount > 0 && pages != document.pageCount)) {
-                newFile.delete()
-                return@withContext null
-            }
-            val target = fileOf(document)
-            contentMutex.withLock {
-                val backup = File(dir, target.name + ".backup-" + UUID.randomUUID())
-                var backedUp = false
-                var swapped = false
-                var committed = false
-                var result: DocumentEntity? = null
-                try {
-                    if (target.exists()) {
-                        if (!target.renameTo(backup)) throw IllegalStateException("Cannot keep the original file")
-                        backedUp = true
-                    }
-                    if (!newFile.renameTo(target)) throw IllegalStateException("Cannot install the new file")
-                    swapped = true
-                    result = database.withTransaction {
-                        val current = documentDao.get(document.id)
-                            ?: throw IllegalStateException("The document no longer exists")
-                        if (current.fileName != document.fileName ||
-                            (current.pageCount > 0 && current.pageCount != pages)
-                        ) {
-                            throw IllegalStateException("The document changed while it was being saved")
+            try {
+                val pages = PdfPageRenderer.pageCountOrZero(newFile)
+                if (pages == 0 || (document.pageCount > 0 && pages != document.pageCount)) return@withContext null
+                contentMutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    withContext(NonCancellable) {
+                        var replacement: FileReplacement? = null
+                        val updated = try {
+                            database.withTransaction {
+                                val current = documentDao.get(document.id)
+                                    ?: throw IllegalStateException("The document no longer exists")
+                                if (current.fileName != document.fileName ||
+                                    (current.pageCount > 0 && current.pageCount != pages)
+                                ) {
+                                    throw IllegalStateException("The document changed while it was being saved")
+                                }
+                                val target = fileOf(current)
+                                replacement = FileReplacement.install(target, newFile)
+                                current.copy(
+                                    pageCount = pages,
+                                    sizeBytes = target.length(),
+                                    updatedAt = System.currentTimeMillis(),
+                                ).also { documentDao.update(it) }
+                            }
+                        } catch (error: Throwable) {
+                            runCatching { replacement?.rollback() }.exceptionOrNull()?.let(error::addSuppressed)
+                            throw error
                         }
-                        val updated = current.copy(
-                            pageCount = pages,
-                            sizeBytes = target.length(),
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                        documentDao.update(updated)
+                        replacement?.commit()
                         updated
                     }
-                    committed = true
-                } catch (error: Throwable) {
-                    if (swapped && !committed) target.delete()
-                    if (backedUp && !committed) backup.renameTo(target)
-                    newFile.delete()
-                    when (error) {
-                        is CancellationException, is Error -> throw error
-                        else -> result = null
-                    }
-                } finally {
-                    // After a successful commit the backup is redundant; before a swap there is
-                    // nothing to remove. A failed restore leaves the backup on purpose.
-                    if (committed || !backedUp) backup.delete()
                 }
-                result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            } finally {
+                newFile.delete()
             }
         }
+
+    /** Restores legacy backups left with no canonical file by older two-rename swaps. */
+    suspend fun recoverInterruptedReplacements() = withContext(Dispatchers.IO) {
+        contentMutex.withLock {
+            val backups = dir.listFiles().orEmpty().mapNotNull { file ->
+                val match = PDF_BACKUP.matchEntire(file.name) ?: return@mapNotNull null
+                match.groupValues[1] to file
+            }.groupBy({ it.first }, { it.second })
+            for ((name, candidates) in backups) {
+                val target = File(dir, name)
+                if (target.exists() || !documentDao.referencesFile(name)) continue
+                for (backup in candidates.sortedByDescending { it.lastModified() }) {
+                    if (PdfPageRenderer.pageCountOrZero(backup) > 0 && FileReplacement.restoreMissingTarget(backup, target)) break
+                }
+            }
+        }
+    }
 
     suspend fun rename(id: Long, newName: String) {
         val clean = newName.trim()
@@ -239,16 +238,26 @@ class DocumentRepository(
 
     suspend fun createFolder(name: String, parentId: Long? = null): Long? {
         val clean = FolderNames.clean(name) ?: return null
-        return folderDao.insert(FolderEntity(name = clean, parentId = parentId))
+        return database.withTransaction {
+            if (parentId != null && folderDao.getFolder(parentId) == null) return@withTransaction null
+            if (folderDao.siblings(parentId).any { it.name.equals(clean, ignoreCase = true) }) return@withTransaction null
+            folderDao.insert(FolderEntity(name = clean, parentId = parentId))
+        }
     }
 
     suspend fun folderExists(id: Long): Boolean = folderDao.countWithId(id) > 0
 
-    /** Returns false when the name has no visible content, so the caller can tell the user. */
+    /** Reject invalid labels and duplicate names within the same parent. */
     suspend fun renameFolder(id: Long, name: String): Boolean {
         val clean = FolderNames.clean(name) ?: return false
-        folderDao.rename(id, clean)
-        return true
+        return database.withTransaction {
+            val folder = folderDao.getFolder(id) ?: return@withTransaction false
+            if (folderDao.siblings(folder.parentId).any { it.id != id && it.name.equals(clean, ignoreCase = true) }) {
+                return@withTransaction false
+            }
+            folderDao.rename(id, clean)
+            true
+        }
     }
 
     suspend fun deleteFolder(id: Long) {
@@ -256,6 +265,12 @@ class DocumentRepository(
         // subfolders detached from a folder row that was itself only half-removed.
         database.withTransaction {
             folderDao.clearFolderOf(id)
+            val topNames = folderDao.siblings(null).filterNot { it.id == id }.map { it.name }.toMutableSet()
+            for (child in folderDao.siblings(id).sortedBy { it.id }) {
+                val safeName = FolderNames.forNewParent(child.name, topNames)
+                if (safeName != child.name) folderDao.rename(child.id, safeName)
+                topNames.add(safeName)
+            }
             folderDao.detachChildren(id)
             folderDao.delete(id)
         }

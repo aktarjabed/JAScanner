@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -97,6 +98,14 @@ fun JAScannerRoot(app: AppViewModel) {
 @Composable
 private fun Navigation(app: AppViewModel) {
     val holder = rememberSaveableStateHolder()
+    val priorEntries = remember(holder) { mutableSetOf<Long>() }
+    val liveEntries = app.stack.mapTo(mutableSetOf()) { it.id }
+    SideEffect {
+        // Keep the state of screens still reachable by Back, but drop permanently removed entries.
+        (priorEntries - liveEntries).forEach(holder::removeState)
+        priorEntries.clear()
+        priorEntries.addAll(liveEntries)
+    }
     BackHandler(enabled = app.stack.size > 1) { app.pop() }
 
     val screen = app.stack.lastOrNull() ?: return

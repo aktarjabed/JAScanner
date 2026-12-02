@@ -9,9 +9,9 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 
 ## Debug APK
 
-[Download JAScanner 1.0.3 debug APK](https://github.com/aktarjabed/JAScanner/releases/download/v1.0.3-debug/JAScanner-1.0.3-debug.apk) · Build 4 · Android 12L (API 32) or newer
+**1.0.3 (build 4) is available as source.** [Build the debug APK](#build-from-source) for Android 12L (API 32) or newer. For an already-published APK, visit [GitHub Releases](https://github.com/aktarjabed/JAScanner/releases).
 
-**Installing alongside an existing library.** Android rejects an in-place update from the published 1.0.2 debug APK because the signing certificates differ. To keep that installation and its data, test 1.0.3 on another device or Android user profile. If you choose to uninstall an older build, first export every PDF you want to keep with **Save a copy** and verify it opens outside JAScanner. Uninstalling removes the private library and settings.
+**Installing alongside an existing library.** Android rejects an in-place update when the new APK is signed with a different certificate. A locally built 1.0.3 debug APK normally uses a different key from the published 1.0.2 APK. To keep that installation and its data, test 1.0.3 on another device or Android user profile. If you choose to uninstall an older build, first export every PDF you want to keep with **Save a copy** and verify it opens outside JAScanner. Uninstalling removes the private library and settings.
 
 **Changes in 1.0.3**
 
@@ -19,6 +19,8 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 - A failed built-in camera save retains its pictures for another attempt while the screen stays open. PDFs shared under identical names get independent copies.
 - Library imports explain the 200 MiB size limit. Leaving Library clears the selection toolbar and prevents a delayed scanner launch from taking over another tab.
 - Settings shows live storage totals and the effective default folder. Radio options have a 48 dp minimum height and sliders expose their labels. PDF print jobs run off the UI thread and check cancellation while copying.
+- Page reordering and insertion preserve inherited PDF fonts, page boxes and rotation. Failed ID-card exports retain captured photos, and saved PDFs are kept when follow-up actions fail.
+- Rendering and text extraction limit memory use; resource cleanup handles cancellation. JPEG, gallery and OCR text exports report write failures instead of success.
 
 [Quality review of version 1.0.2](docs/reviews/JAScanner-1.0.2-quality-review.pdf) · [All debug releases](https://github.com/aktarjabed/JAScanner/releases)
 
@@ -79,12 +81,12 @@ To install the APK on the same phone, copy it to **Downloads** and open it with 
 
 | Check | Result for the 1.0.3 debug build |
 | --- | --- |
-| Gradle JVM tests | 137 passed, 0 failed, 0 skipped. |
-| Standalone JVM harness | 132 passed. This is a subset of the Gradle suite. |
-| Android lint | 0 errors, 17 warnings. |
+| Gradle JVM tests | 159 passed, 0 failed, 0 skipped. |
+| Standalone JVM harness | 154 passed. This is a subset of the Gradle suite. |
+| Android lint | 0 errors, 20 warnings. |
 | Android build | Debug app and instrumentation test APKs compiled. No device was connected for this build. The recorded Pages regression on Android 12L passed for version 1.0.2. |
 | APK signature and manifest | V2 signature verified. Version 1.0.3, version code 4, minimum API 32. |
-| APK SHA-256 | `f4da693a81d97c844b19b0a3b0d49d400e46097ea3e4dfd6f992854d27360747` |
+| PDF regression | Desktop PDFBox tests passed for reorder, duplication/rotation, blank insertion and PDF insertion. |
 
 To repeat the Pages regression with a connected emulator or device, run this from the repository root:
 

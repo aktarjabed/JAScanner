@@ -27,12 +27,16 @@ import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.ui.nav.ToolKind
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** How [ToolKind.Compress] should shrink the file. */
 enum class CompressMode { KeepText, Smallest }
@@ -332,9 +336,11 @@ class ToolViewModel(
         fun newOutput(): File = repo.newOutputFile().also { outputs.add(it) }
 
         suspend fun saveOutput(target: File, name: String, folderId: Long? = null): DocumentEntity {
-            val saved = repo.registerOutput(target, name, DocumentEntity.SOURCE_TOOL, folderId)
-            registered.add(target.name)
-            return saved
+            currentCoroutineContext().ensureActive()
+            return withContext(NonCancellable) {
+                repo.registerOutput(target, name, DocumentEntity.SOURCE_TOOL, folderId)
+                    .also { registered.add(target.name) }
+            }
         }
 
         if (kind == ToolKind.ImagesToPdf) {

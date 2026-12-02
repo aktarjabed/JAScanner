@@ -3,10 +3,12 @@ package aktarjabed.com.jaascanner.ui.form
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
+import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.pdf.FormField
 import aktarjabed.com.jaascanner.pdf.PdfForms
 import aktarjabed.com.jaascanner.pdf.toUserMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,23 +76,20 @@ class FormViewModel(private val container: AppContainer, private val documentId:
         }
         mutableState.update { it.copy(running = true, message = null, result = null) }
         container.appScope.launch {
-            val target = container.documents.newOutputFile()
             try {
-                val values = editable.associate { field -> field.name to (snapshot.values[field.name] ?: field.value) }
-                PdfForms.fill(container.documents.fileOf(document), target, values, snapshot.flatten)
-                val saved = container.documents.registerOutput(
-                    target,
-                    "${document.name} (filled)",
-                    DocumentEntity.SOURCE_TOOL,
-                    document.folderId,
-                )
+                val saved = withPendingOutput(container.documents.newOutputFile()) {
+                    val values = editable.associate { field -> field.name to (snapshot.values[field.name] ?: field.value) }
+                    PdfForms.fill(container.documents.fileOf(document), file, values, snapshot.flatten)
+                    commit {
+                        container.documents.registerOutput(file, "${document.name} (filled)", DocumentEntity.SOURCE_TOOL, document.folderId)
+                    }
+                }
                 mutableState.update {
                     it.copy(running = false, result = saved, message = "Saved a filled copy. The original is unchanged.")
                 }
-            } catch (error: Throwable) {
-                // Unlike ToolViewModel/EditorViewModel, a failed fill used to leave this half-written
-                // file behind in the documents folder with no database row ever pointing at it.
-                target.delete()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 mutableState.update { it.copy(running = false, message = error.toUserMessage()) }
             }
         }

@@ -24,6 +24,21 @@ class FolderNamesTest {
     }
 
     @Test
+    fun pathLikeLabelsAndTrailingDotsAreRejected() {
+        assertNull(FolderNames.clean("a/b"))
+        assertNull(FolderNames.clean("a\\b"))
+        assertNull(FolderNames.clean("Invoices. "))
+        assertEquals("Invoices.2026", FolderNames.clean("Invoices.2026"))
+    }
+
+    @Test
+    fun movedFoldersRetainUniqueLabels() {
+        assertEquals("Clients", FolderNames.forNewParent("Clients", emptySet()))
+        assertEquals("Clients (3)", FolderNames.forNewParent("Clients", setOf("clients", "CLIENTS (2)")))
+        assertEquals("Folder (2)", FolderNames.forNewParent("Bad/Name", setOf("Folder")))
+    }
+
+    @Test
     fun longNamesAreCappedWithoutSplittingAnEmoji() {
         val clean = FolderNames.clean("x" + "😀".repeat(100))
         assertTrue(clean != null)

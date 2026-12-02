@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
+import aktarjabed.com.jaascanner.core.optionalAfterSave
+import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.data.OcrLanguage
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.pdf.PdfTextExtractor
@@ -60,29 +62,44 @@ class OcrViewModel(
 
     /** Incremented for every read; only the newest run may publish progress or final state. */
     private var generation = 0
+    private var languageSetByUser = false
 
     init {
         viewModelScope.launch {
-            val language = container.settings.settings.first().ocrLanguage
-            val document = documentId?.let { container.documents.get(it) }
-            // Text found earlier (for example right after scanning) is shown straight away.
-            val earlier = document?.ocrText.orEmpty()
-            mutableState.update {
-                it.copy(
-                    document = document,
-                    language = language,
-                    pages = if (earlier.isNotBlank()) listOf(earlier) else emptyList(),
-                    resultSource = if (earlier.isNotBlank()) OcrSource.Document else OcrSource.None,
-                    hasRun = earlier.isNotBlank(),
-                )
+            try {
+                val language = container.settings.settings.first().ocrLanguage
+                val document = documentId?.let { container.documents.get(it) }
+                val earlier = document?.ocrText.orEmpty()
+                val initialReadStillWanted = generation == 0
+                mutableState.update { current ->
+                    val loaded = current.copy(
+                        document = document,
+                        language = if (languageSetByUser) current.language else language,
+                    )
+                    // Selecting an image while the document loads is a newer user action.
+                    if (!initialReadStillWanted) loaded else loaded.copy(
+                        pages = if (earlier.isNotBlank()) listOf(earlier) else emptyList(),
+                        resultSource = if (earlier.isNotBlank()) OcrSource.Document else OcrSource.None,
+                        hasRun = earlier.isNotBlank(),
+                    )
+                }
+                if (initialReadStillWanted && document != null && earlier.isBlank()) readDocument()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (generation == 0) mutableState.update { it.copy(error = "Could not load the OCR document.") }
             }
-            if (document != null && earlier.isBlank()) readDocument()
         }
     }
 
     fun setLanguage(language: OcrLanguage) {
+        languageSetByUser = true
         mutableState.update { it.copy(language = language) }
-        viewModelScope.launch { container.settings.setOcrLanguage(language) }
+        viewModelScope.launch {
+            if (!optionalAfterSave { container.settings.setOcrLanguage(language) }) {
+                container.messenger.post("Could not remember the OCR language.")
+            }
+        }
     }
 
     fun readDocument() {
@@ -120,10 +137,12 @@ class OcrViewModel(
     private fun start(work: suspend (Int) -> Unit) {
         job?.cancel()
         val token = ++generation
-        // Clear the old source as well: while a new read runs, document-only actions must not
-        // act on text left over from the previous (possibly picture) read.
+        // Remove prior text and locations as a unit; a new or failed read cannot export stale data.
         mutableState.update {
-            it.copy(running = true, error = null, progress = null, hasRun = false, resultSource = OcrSource.None)
+            it.copy(
+                running = true, error = null, progress = null, hasRun = false,
+                resultSource = OcrSource.None, pages = emptyList(), lines = emptyMap(),
+            )
         }
         job = viewModelScope.launch {
             try {
@@ -153,8 +172,11 @@ class OcrViewModel(
             return
         }
         viewModelScope.launch {
-            container.documents.setOcrText(document.id, text.take(MAX_INDEX_CHARS))
-            container.messenger.post("Done. You can now find this document by its text in the library.")
+            val indexed = optionalAfterSave { container.documents.setOcrText(document.id, text.take(MAX_INDEX_CHARS)) }
+            container.messenger.post(
+                if (indexed) "Done. You can now find this document by its text in the library."
+                else "The text could not be indexed. You can still copy or export it.",
+            )
         }
     }
 
@@ -178,38 +200,43 @@ class OcrViewModel(
         mutableState.update { it.copy(embedding = true) }
         container.appScope.launch {
             val source = container.documents.fileOf(document)
-            val target = container.documents.newOutputFile()
             try {
-                // Do not stack a second text layer on pages that already carry text.
-                val existing = PdfTextExtractor.pageTexts(source, maxPages = MAX_PAGES)
-                val wanted = current.lines.filter { (page, lines) ->
-                    lines.isNotEmpty() && existing.getOrNull(page).orEmpty().isBlank()
+                withPendingOutput(container.documents.newOutputFile()) {
+                    val target = file
+                    // Do not stack a second text layer on pages that already carry text.
+                    val existing = PdfTextExtractor.pageTexts(source, maxPages = MAX_PAGES)
+                    val wanted = current.lines.filter { (page, lines) ->
+                        lines.isNotEmpty() && existing.getOrNull(page).orEmpty().isBlank()
+                    }
+                    if (wanted.isEmpty()) {
+                        container.messenger.post("Every page that was read already has text, so nothing was added.")
+                        return@withPendingOutput
+                    }
+                    val layer = PdfTextLayer.add(source, target, wanted)
+                    val saved = commit {
+                        container.documents.registerOutput(
+                            file = target,
+                            name = document.name + " (searchable)",
+                            source = DocumentEntity.SOURCE_TOOL,
+                            folderId = document.folderId,
+                        )
+                    }
+                    val indexed = optionalAfterSave { container.documents.setOcrText(saved.id, current.plainText.take(MAX_INDEX_CHARS)) }
+                    val indexNote = if (indexed) "" else " The Library text index could not be updated."
+                    val dropped = if (layer.hasDroppedCharacters) {
+                        " Some characters could not be drawn: ${layer.droppedCharacters.take(12)}."
+                    } else {
+                        ""
+                    }
+                    container.messenger.post(
+                        "Saved a searchable copy (${layer.pagesWritten} pages got a text layer). The original is unchanged.$dropped$indexNote",
+                    )
                 }
-                if (wanted.isEmpty()) {
-                    container.messenger.post("Every page that was read already has text, so nothing was added.")
-                    return@launch
-                }
-                val layer = PdfTextLayer.add(source, target, wanted)
-                val saved = container.documents.registerOutput(
-                    file = target,
-                    name = document.name + " (searchable)",
-                    source = DocumentEntity.SOURCE_TOOL,
-                    folderId = document.folderId,
-                )
-                container.documents.setOcrText(saved.id, current.plainText.take(MAX_INDEX_CHARS))
-                val dropped = if (layer.hasDroppedCharacters) {
-                    " Some characters could not be drawn: ${layer.droppedCharacters.take(12)}."
-                } else {
-                    ""
-                }
-                container.messenger.post(
-                    "Saved a searchable copy (${layer.pagesWritten} pages got a text layer). The original is unchanged.$dropped",
-                )
             } catch (error: CancellationException) {
-                target.delete()
                 throw error
-            } catch (error: Throwable) {
-                target.delete()
+            } catch (error: Exception) {
+                container.messenger.post(error.toUserMessage())
+            } catch (error: OutOfMemoryError) {
                 container.messenger.post(error.toUserMessage())
             } finally {
                 mutableState.update { it.copy(embedding = false) }

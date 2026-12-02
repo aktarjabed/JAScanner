@@ -13,7 +13,7 @@ object FolderNames {
 
     /**
      * Collapses whitespace and control characters, trims, and caps the length by code point.
-     * Returns null for a name that has no visible content (blank, only controls, "." or "..").
+     * Rejects blank names, path separators, and names ending in a period.
      */
     fun clean(raw: String): String? {
         val flattened = buildString(raw.length) {
@@ -22,9 +22,23 @@ object FolderNames {
             }
         }
         val collapsed = flattened.replace(Regex("\\s+"), " ").trim()
-        if (collapsed.isEmpty()) return null
+        if (collapsed.isEmpty() || collapsed.any { it == '/' || it == '\\' } || collapsed.endsWith('.')) return null
         val capped = Formatters.truncateCodePoints(collapsed, MAX_CODE_POINTS).trim()
-        if (capped.isEmpty() || capped == "." || capped == "..") return null
+        if (capped.isEmpty() || capped.endsWith('.')) return null
         return capped
+    }
+
+    /** A detached child becomes top-level. Keep its label when possible, suffix only on collision. */
+    fun forNewParent(label: String, taken: Set<String>): String {
+        val base = clean(label) ?: "Folder"
+        if (taken.none { it.equals(base, ignoreCase = true) }) return base
+        var number = 2
+        while (true) {
+            val suffix = " ($number)"
+            val stem = Formatters.truncateCodePoints(base, MAX_CODE_POINTS - suffix.length).trimEnd()
+            val candidate = stem + suffix
+            if (taken.none { it.equals(candidate, ignoreCase = true) }) return candidate
+            number++
+        }
     }
 }

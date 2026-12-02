@@ -22,24 +22,31 @@ class OcrIndexer(
 
     /** Returns true if any text was found and stored. */
     suspend fun index(documentId: Long, announce: Boolean): Boolean {
-        val document = repository.get(documentId) ?: return false
-        val language = settings.settings.first().ocrLanguage
-        val texts = try {
-            engine.recognizePdf(repository.fileOf(document), language, MAX_PAGES)
+        try {
+            val document = repository.get(documentId) ?: return false
+            val language = settings.settings.first().ocrLanguage
+            val texts = try {
+                engine.recognizePdf(repository.fileOf(document), language, MAX_PAGES)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (announce) messenger.post("Text recognition failed on this device.")
+                return false
+            }
+            val text = texts.joinToString("\n\n").trim().take(MAX_CHARS)
+            if (text.isEmpty()) {
+                if (announce) messenger.post("No text was found.")
+                return false
+            }
+            repository.setOcrText(documentId, text)
+            if (announce) messenger.post("Text indexed. You can now search for it in the library.")
+            return true
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            if (announce) messenger.post("Text recognition failed on this device.")
+            if (announce) messenger.post("Could not finish indexing text.")
             return false
         }
-        val text = texts.joinToString("\n\n").trim().take(MAX_CHARS)
-        if (text.isEmpty()) {
-            if (announce) messenger.post("No text was found.")
-            return false
-        }
-        repository.setOcrText(documentId, text)
-        if (announce) messenger.post("Text indexed. You can now search for it in the library.")
-        return true
     }
 
     private companion object {

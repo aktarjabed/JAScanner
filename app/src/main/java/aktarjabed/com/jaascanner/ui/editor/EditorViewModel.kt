@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
+import aktarjabed.com.jaascanner.core.optionalAfterSave
+import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.core.ColorSampling
 import aktarjabed.com.jaascanner.core.DetectedColors
 import aktarjabed.com.jaascanner.core.FontGuess
@@ -507,29 +509,35 @@ class EditorViewModel(
         if (current.marks.isEmpty() || current.saving) return
         mutableState.update { it.copy(saving = true) }
         container.appScope.launch {
-            val target = container.documents.newOutputFile()
             try {
-                val grouped = current.marks.groupBy({ it.page }, { it.mark })
-                val report = PdfEditor.apply(container.documents.fileOf(document), target, grouped)
-                val saved = container.documents.registerOutput(
-                    file = target,
-                    name = document.name + " (edited)",
-                    source = DocumentEntity.SOURCE_TOOL,
-                    folderId = document.folderId,
-                )
-                if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(saved.id)
-                val textNote = when {
-                    report.editedInPlace + report.overlaid + report.skipped == 0 -> ""
-                    else -> " Text edits: ${report.editedInPlace} in the original font, ${report.overlaid} redrawn" +
-                        if (report.skipped > 0) ", ${report.skipped} could not be drawn." else "."
+                withPendingOutput(container.documents.newOutputFile()) {
+                    val target = file
+                    val grouped = current.marks.groupBy({ it.page }, { it.mark })
+                    val report = PdfEditor.apply(container.documents.fileOf(document), target, grouped)
+                    val saved = commit {
+                        container.documents.registerOutput(
+                            file = target,
+                            name = document.name + " (edited)",
+                            source = DocumentEntity.SOURCE_TOOL,
+                            folderId = document.folderId,
+                        )
+                    }
+                    val indexed = optionalAfterSave {
+                        if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(saved.id)
+                    }
+                    val textNote = when {
+                        report.editedInPlace + report.overlaid + report.skipped == 0 -> ""
+                        else -> " Text edits: ${report.editedInPlace} in the original font, ${report.overlaid} redrawn" +
+                            if (report.skipped > 0) ", ${report.skipped} could not be drawn." else "."
+                    }
+                    container.messenger.post("Saved as a new copy. The original is unchanged.$textNote" + if (indexed) "" else " Automatic text indexing could not start.")
+                    optionalAfterSave { withContext(Dispatchers.Main) { onSaved(saved.id) } }
                 }
-                container.messenger.post("Saved as a new copy. The original is unchanged.$textNote")
-                withContext(Dispatchers.Main) { onSaved(saved.id) }
             } catch (error: CancellationException) {
-                target.delete()
                 throw error
-            } catch (error: Throwable) {
-                target.delete()
+            } catch (error: Exception) {
+                container.messenger.post(error.toUserMessage())
+            } catch (error: OutOfMemoryError) {
                 container.messenger.post(error.toUserMessage())
             } finally {
                 mutableState.update { it.copy(saving = false) }

@@ -43,7 +43,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +79,7 @@ fun ToolScreen(app: AppViewModel, kind: ToolKind, preselected: List<Long>) {
     val scope = rememberCoroutineScope()
     val vm = containerViewModel { ToolViewModel(it, kind, preselected) }
     val state by vm.state.collectAsStateWithLifecycle()
+    var savingToGallery by remember { mutableStateOf(false) }
 
     val validationMessage = vm.validationMessage(state)
     val pageError = when (kind) {
@@ -439,7 +443,7 @@ fun ToolScreen(app: AppViewModel, kind: ToolKind, preselected: List<Long>) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { vm.run(context) },
-                        enabled = vm.canRun(state),
+                        enabled = vm.canRun(state) && !savingToGallery,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (state.running) "Working..." else "Run") }
                     if (!state.running && validationMessage != null) {
@@ -520,14 +524,31 @@ fun ToolScreen(app: AppViewModel, kind: ToolKind, preselected: List<Long>) {
                                 }
                             }
                         }) { Text("Share pictures") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                val saved = PageImageExporter.saveToGallery(context, state.exported)
-                                container.messenger.post(
-                                    if (saved > 0) "Saved $saved pictures to Pictures/JAScanner." else "Could not save the pictures.",
-                                )
-                            }
-                        }) { Text("Save to gallery") }
+                        OutlinedButton(
+                            enabled = !savingToGallery && !state.running,
+                            onClick = {
+                                if (savingToGallery) return@OutlinedButton
+                                val files = state.exported.toList()
+                                savingToGallery = true
+                                scope.launch {
+                                    try {
+                                        val saved = PageImageExporter.saveToGallery(context, files)
+                                        val message = when (saved) {
+                                            0 -> "Could not save the pictures."
+                                            files.size -> "Saved $saved pictures to Pictures/JAScanner."
+                                            else -> "Saved $saved of ${files.size} pictures. The rest could not be saved."
+                                        }
+                                        container.messenger.post(message)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        container.messenger.post(error.toUserMessage())
+                                    } finally {
+                                        savingToGallery = false
+                                    }
+                                }
+                            },
+                        ) { Text(if (savingToGallery) "Saving..." else "Save to gallery") }
                     }
                 }
             }

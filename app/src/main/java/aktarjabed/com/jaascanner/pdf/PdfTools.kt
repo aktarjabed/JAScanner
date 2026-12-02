@@ -2,6 +2,7 @@ package aktarjabed.com.jaascanner.pdf
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import aktarjabed.com.jaascanner.core.CardLayout
 import aktarjabed.com.jaascanner.core.PdfCoordinateMapper
@@ -12,6 +13,7 @@ import com.tom_roush.pdfbox.multipdf.Splitter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDPageTree
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -22,7 +24,10 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** An error whose message is safe to show to the user as it is. */
@@ -72,6 +77,7 @@ object PdfTools {
 
     private const val A4_MARGIN_PT = 18f
     private const val FIT_LONG_SIDE_PT = 842f
+    private const val CARD_PDF_MEMORY_BYTES = 8L * 1024 * 1024
 
     private suspend fun produce(target: File, block: () -> Unit) {
         withContext(Dispatchers.IO) {
@@ -289,44 +295,81 @@ object PdfTools {
         target: File,
     ) {
         if (uris.isEmpty()) throw PdfToolException("Scan or pick at least one side.")
+        val job = currentCoroutineContext()
         produce(target) {
-            PDDocument().use { output ->
-                val bitmaps = ArrayList<Bitmap>()
-                try {
-                    uris.forEachIndexed { index, uri ->
-                        val raw = try {
-                            ImageDecoding.decode(context, uri, maxSide = 2400)
-                        } catch (error: Exception) {
-                            throw PdfToolException("Side ${index + 1} could not be read.")
-                        }
-                        val flat = ImageDecoding.flattenOnWhite(raw)
-                        val filtered = ImageFilters.apply(flat, filter)
-                        if (filtered !== flat) flat.recycle()
-                        bitmaps.add(filtered)
+            // Bound PDFBox's in-memory scratch space too: the encoded images accumulate until save.
+            PDDocument(MemoryUsageSetting.setupMixed(CARD_PDF_MEMORY_BYTES).setTempDir(context.cacheDir)).use { output ->
+                if (onePage) {
+                    val page = PDPage(PDRectangle.A4)
+                    output.addPage(page)
+                    // Request tiny previews to read image dimensions, then draw one side at a time.
+                    val aspects = uris.mapIndexed { index, uri ->
+                        job.ensureActive()
+                        readCardSide(index) { cardAspect(context, uri) }
                     }
-                    if (onePage) {
-                        val page = PDPage(PDRectangle.A4)
-                        output.addPage(page)
-                        val spots = CardLayout.stack(
-                            aspects = bitmaps.map { it.width.toFloat() / it.height },
-                            pageWidth = PDRectangle.A4.width,
-                            pageHeight = PDRectangle.A4.height,
-                        )
-                        PDPageContentStream(output, page).use { content ->
-                            bitmaps.forEachIndexed { index, bitmap ->
+                    val spots = CardLayout.stack(aspects, PDRectangle.A4.width, PDRectangle.A4.height)
+                    PDPageContentStream(output, page).use { content ->
+                        uris.forEachIndexed { index, uri ->
+                            job.ensureActive()
+                            withCardBitmap(context, uri, index, filter) { bitmap ->
                                 val spot = spots[index]
                                 val image = JPEGFactory.createFromImage(output, bitmap, 0.9f)
                                 content.drawImage(image, spot.x, spot.y, spot.width, spot.height)
                             }
                         }
-                    } else {
-                        bitmaps.forEach { addImagePage(output, it, PageSizeOption.A6) }
                     }
-                } finally {
-                    bitmaps.forEach { it.recycle() }
+                } else {
+                    uris.forEachIndexed { index, uri ->
+                        job.ensureActive()
+                        withCardBitmap(context, uri, index, filter) { bitmap ->
+                            addImagePage(output, bitmap, PageSizeOption.A6)
+                        }
+                    }
                 }
+                job.ensureActive()
                 output.save(target)
             }
+        }
+    }
+
+    private fun cardAspect(context: Context, uri: Uri): Float {
+        var aspect = 1f
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            val size = info.size
+            aspect = size.width.toFloat() / size.height
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE)
+            decoder.setTargetSize(1, 1)
+        }
+        bitmap.recycle()
+        return aspect
+    }
+
+    private inline fun <T> readCardSide(index: Int, read: () -> T): T = try {
+        read()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        throw PdfToolException("Side ${index + 1} could not be read.")
+    }
+
+    private inline fun withCardBitmap(
+        context: Context,
+        uri: Uri,
+        index: Int,
+        filter: ImageFilter,
+        use: (Bitmap) -> Unit,
+    ) {
+        val raw = readCardSide(index) { ImageDecoding.decode(context, uri, maxSide = 2400) }
+        var flat: Bitmap? = null
+        var filtered: Bitmap? = null
+        try {
+            flat = ImageDecoding.flattenOnWhite(raw)
+            filtered = ImageFilters.apply(flat, filter)
+            use(filtered)
+        } finally {
+            if (filtered !== flat) filtered?.recycle()
+            if (flat !== raw) flat?.recycle()
+            if (!raw.isRecycled) raw.recycle()
         }
     }
 
@@ -367,6 +410,21 @@ object PdfTools {
             }
         }
 
+    // Adding an existing PDPage back through PDFBox replaces /Parent. Preserve these inheritable
+    // entries while the original ancestry still exists, including nested per-section fonts and boxes.
+    private fun pagesForReparenting(document: PDDocument): List<PDPage> {
+        val keys = arrayOf(COSName.RESOURCES, COSName.MEDIA_BOX, COSName.CROP_BOX, COSName.ROTATE)
+        return document.pages.map { page ->
+            val leaf = page.cosObject
+            keys.forEach { key ->
+                if (leaf.getDictionaryObject(key) == null) {
+                    PDPageTree.getInheritableAttribute(leaf, key)?.let { leaf.setItem(key, it) }
+                }
+            }
+            page
+        }
+    }
+
     /** Puts the pages in [order] (zero-based, a full permutation). */
     suspend fun reorderPages(source: File, order: List<Int>, target: File) {
         edit(source, target) { document ->
@@ -374,7 +432,8 @@ object PdfTools {
             if (order.size != count || order.toSet().size != count) {
                 throw PdfToolException("The new order must list every page exactly once.")
             }
-            val pages = (0 until count).map { document.getPage(it) }
+            requirePagesExist(document, order)
+            val pages = pagesForReparenting(document)
             for (index in count - 1 downTo 0) document.removePage(index)
             for (index in order) document.addPage(pages[index])
         }
@@ -390,7 +449,7 @@ object PdfTools {
         if (plan.any { it.rotation % 90 != 0 }) throw PdfToolException("Pages can only be turned in steps of 90 degrees.")
         edit(source, target) { document ->
             requirePagesExist(document, plan.map { it.source })
-            val originals = (0 until document.numberOfPages).map { document.getPage(it) }
+            val originals = pagesForReparenting(document)
             val baseRotation = originals.map { it.rotation }
             for (index in document.numberOfPages - 1 downTo 0) document.removePage(index)
             val used = HashSet<Int>()
@@ -403,9 +462,6 @@ object PdfTools {
                     // A second use of the same page: import a copy (without the notes and form
                     // widgets, which must not appear twice).
                     val copy = document.importPage(original)
-                    if (original.resources != null && !original.cosObject.containsKey(COSName.RESOURCES)) {
-                        copy.resources = original.resources
-                    }
                     copy.annotations = emptyList()
                     copy
                 }
@@ -422,7 +478,7 @@ object PdfTools {
             if (afterPage < 0 || afterPage > document.numberOfPages) {
                 throw PdfToolException("Choose a position between 0 and ${document.numberOfPages}.")
             }
-            val pages = (0 until document.numberOfPages).map { document.getPage(it) }
+            val pages = pagesForReparenting(document)
             val blanks = List(count) { PDPage(PDRectangle(rect.width, rect.height)) }
             for (index in document.numberOfPages - 1 downTo 0) document.removePage(index)
             pages.take(afterPage).forEach { document.addPage(it) }
@@ -444,7 +500,7 @@ object PdfTools {
                         throw PdfToolException("Choose a position between 0 and ${document.numberOfPages}.")
                     }
                     requirePagesExist(extra, pages)
-                    val originals = (0 until document.numberOfPages).map { document.getPage(it) }
+                    val originals = pagesForReparenting(document)
                     for (index in document.numberOfPages - 1 downTo 0) document.removePage(index)
                     originals.take(afterPage).forEach { document.addPage(it) }
                     // importPage appends to the end of the document, which is exactly where these belong now.

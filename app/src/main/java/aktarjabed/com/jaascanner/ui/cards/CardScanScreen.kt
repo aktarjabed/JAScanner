@@ -38,7 +38,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -75,9 +74,10 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
     val scope = rememberCoroutineScope()
     val vm = containerViewModel { CardScanViewModel(it) }
     val state by vm.state.collectAsStateWithLifecycle()
-    // Survives process death: a picture taken after a restart must still go to the right side.
-    var target by rememberSaveable { mutableIntStateOf(0) }
-    val targetSide = target.takeIf { it in state.sides.indices }
+    // Rotation preserves the draft and its stable IDs. Discard a result if the original
+    // side no longer exists; a new draft after process death does not own the old request.
+    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    val targetSide = target?.takeIf { id -> state.sides.any { it.id == id } }
     // A second tap before the camera/gallery returns can launch the same contract twice, which
     // throws on some OEMs. Kept across recreation because the scanner is an external Activity.
     var scanStarting by rememberSaveable { mutableStateOf(false) }
@@ -86,26 +86,26 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
         scanStarting = false
         if (result.resultCode == Activity.RESULT_OK) {
             val uri = ScannerLauncher.parseCardResult(result.data)
-            val index = targetSide
+            val sideId = targetSide
             if (uri == null) {
                 container.messenger.post("No picture was captured.")
-            } else if (index == null) {
+            } else if (sideId == null) {
                 container.messenger.post("That side is no longer available.")
             } else {
-                vm.setSide(context, index, uri)
+                vm.setSide(context, sideId, uri)
             }
         }
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         scanStarting = false
-        val index = targetSide
-        if (uri != null && index != null) vm.setSide(context, index, uri)
+        val sideId = targetSide
+        if (uri != null && sideId != null) vm.setSide(context, sideId, uri)
     }
 
-    val scanSide: (Int) -> Unit = { index ->
-        if (!scanStarting) {
+    val scanSide: (String) -> Unit = { sideId ->
+        if (!scanStarting && !state.saving && !state.copying) {
             scanStarting = true
-            target = index
+            target = sideId
             val activity = context.findActivity()
             if (activity == null) {
                 scanStarting = false
@@ -150,7 +150,7 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                itemsIndexed(state.sides, key = { index, _ -> index }) { index, side ->
+                itemsIndexed(state.sides, key = { _, side -> side.id }) { _, side ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(side.label, style = MaterialTheme.typography.titleSmall)
@@ -160,19 +160,24 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
                                 Text("Not captured yet", style = MaterialTheme.typography.bodySmall)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = { scanSide(index) }, enabled = !scanStarting) {
+                                Button(onClick = { scanSide(side.id) }, enabled = !scanStarting && !state.saving && !state.copying) {
                                     Text(if (side.photo == null) "Scan" else "Rescan")
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        if (scanStarting) return@OutlinedButton
+                                        if (scanStarting || state.saving || state.copying) return@OutlinedButton
                                         scanStarting = true
-                                        target = index
-                                        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        target = side.id
+                                        try {
+                                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        } catch (error: Exception) {
+                                            scanStarting = false
+                                            container.messenger.post("The gallery could not be opened.")
+                                        }
                                     },
-                                    enabled = !scanStarting,
+                                    enabled = !scanStarting && !state.saving && !state.copying,
                                 ) { Text("Gallery") }
-                                if (side.photo != null) TextButton(onClick = { vm.clearSide(index) }) { Text("Remove") }
+                                if (side.photo != null) TextButton(onClick = { vm.clearSide(side.id) }, enabled = !state.saving && !scanStarting) { Text("Remove") }
                             }
                         }
                     }
@@ -184,34 +189,34 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = vm::addSide, enabled = state.sides.size < MAX_SIDES) { Text("Add a side") }
-                        TextButton(onClick = vm::removeLastSide, enabled = state.sides.size > 1) { Text("Remove last side") }
+                        OutlinedButton(onClick = vm::addSide, enabled = !state.saving && !scanStarting && state.sides.size < MAX_SIDES) { Text("Add a side") }
+                        TextButton(onClick = vm::removeLastSide, enabled = !state.saving && !scanStarting && state.sides.size > 1) { Text("Remove last side") }
                     }
                 }
                 item {
                     Text("Layout", style = MaterialTheme.typography.titleSmall)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = state.onePage, onClick = { vm.setOnePage(true) }, label = { Text("All sides on one A4 page") })
-                        FilterChip(selected = !state.onePage, onClick = { vm.setOnePage(false) }, label = { Text("One page per side") })
+                        FilterChip(enabled = !state.saving, selected = state.onePage, onClick = { vm.setOnePage(true) }, label = { Text("All sides on one A4 page") })
+                        FilterChip(enabled = !state.saving, selected = !state.onePage, onClick = { vm.setOnePage(false) }, label = { Text("One page per side") })
                     }
                 }
                 item {
                     Text("Look", style = MaterialTheme.typography.titleSmall)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ImageFilter.entries.forEach { filter ->
-                            FilterChip(selected = state.filter == filter, onClick = { vm.setFilter(filter) }, label = { Text(filter.label) })
+                            FilterChip(enabled = !state.saving, selected = state.filter == filter, onClick = { vm.setFilter(filter) }, label = { Text(filter.label) })
                         }
                     }
                 }
                 item {
                     Button(
                         onClick = { vm.save(context, app.navigation.onSaved(screenId)) },
-                        enabled = !state.saving && state.sides.any { it.photo != null },
+                        enabled = !state.saving && !state.copying && !scanStarting && state.sides.any { it.photo != null },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Save as PDF") }
                 }
             }
-            if (state.saving) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if (state.saving || state.copying) CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
     }
 }

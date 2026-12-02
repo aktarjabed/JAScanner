@@ -244,7 +244,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         runLibraryAction {
             val id = documents.createFolder(name, parentId)
             if (id == null) {
-                container.messenger.post("Enter a folder name.")
+                container.messenger.post("Use a unique name without slashes or a trailing dot.")
                 return@runLibraryAction
             }
             if (thenMove.isNotEmpty()) {
@@ -257,7 +257,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun renameFolder(id: Long, name: String) {
         runLibraryAction {
             if (!documents.renameFolder(id, name)) {
-                container.messenger.post("Enter a folder name.")
+                container.messenger.post("Use a unique name without slashes or a trailing dot.")
             }
         }
     }

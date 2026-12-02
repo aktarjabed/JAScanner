@@ -367,6 +367,8 @@ private fun CameraBinding(
 
     DisposableEffect(lifecycleOwner, previewView, imageCapture) {
         var provider: ProcessCameraProvider? = null
+        var boundPreview: Preview? = null
+        var disposed = false
         val executor = ContextCompat.getMainExecutor(context)
         val future = try {
             ProcessCameraProvider.getInstance(context)
@@ -377,25 +379,28 @@ private fun CameraBinding(
         if (future != null) {
             future.addListener(
                 {
-                    try {
+                    if (!disposed) try {
                         val bound = future.get()
-                        provider = bound
                         val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                         val selector = if (bound.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
                             CameraSelector.DEFAULT_BACK_CAMERA
                         } else {
                             CameraSelector.DEFAULT_FRONT_CAMERA
                         }
-                        bound.unbindAll()
+                        provider = bound
+                        boundPreview = preview
                         bound.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
-                    } catch (error: Throwable) {
+                    } catch (error: Exception) {
                         onError("The camera could not start on this phone.")
                     }
                 },
                 executor,
             )
         }
-        onDispose { provider?.unbindAll() }
+        onDispose {
+            disposed = true
+            boundPreview?.let { provider?.unbind(it, imageCapture) }
+        }
     }
 }
 

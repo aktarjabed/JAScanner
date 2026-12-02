@@ -12,6 +12,7 @@ import aktarjabed.com.jaascanner.ocr.OcrEngine
 import aktarjabed.com.jaascanner.ocr.OcrIndexer
 import aktarjabed.com.jaascanner.ui.components.ThumbnailLoader
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +34,18 @@ class AppContainer(context: Context) {
     val thumbnails = ThumbnailLoader()
 
     init {
-        appScope.launch(Dispatchers.IO) { ShareFiles.removeExpired(File(context.cacheDir, "share")) }
+        appScope.launch(Dispatchers.IO) {
+            try {
+                documents.recoverInterruptedReplacements()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Keep any unrecoverable backup intact rather than risking early deletion.
+            }
+            // Older QR shares left this private intermediate outside staged-share retention.
+            File(context.cacheDir, "qr-code.png").delete()
+            ShareFiles.removeExpired(File(context.cacheDir, "share"))
+        }
     }
 }
 

@@ -8,11 +8,14 @@ import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.pdf.PdfTextExtractor
 import aktarjabed.com.jaascanner.pdf.toUserMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A line of the reading view: a page marker, or a paragraph (numbered among paragraphs only). */
 data class ReaderRow(val page: Int, val paragraph: Int?, val text: String)
@@ -45,16 +48,21 @@ class ReaderViewModel(
             }
             try {
                 val pageTexts = PdfTextExtractor.pageTexts(container.documents.fileOf(document))
-                val rows = ArrayList<ReaderRow>()
-                val paragraphs = ArrayList<String>()
-                for ((page, text) in pageTexts.withIndex()) {
-                    val found = TextReflow.paragraphs(text)
-                    if (found.isEmpty()) continue
-                    rows.add(ReaderRow(page, null, "Page ${page + 1}"))
-                    for (paragraph in found) {
-                        rows.add(ReaderRow(page, paragraphs.size, paragraph))
-                        paragraphs.add(paragraph)
+                val (rows, paragraphs) = withContext(Dispatchers.Default) {
+                    val rows = ArrayList<ReaderRow>()
+                    val paragraphs = ArrayList<String>()
+                    for ((page, text) in pageTexts.withIndex()) {
+                        ensureActive()
+                        val found = TextReflow.paragraphs(text)
+                        if (found.isEmpty()) continue
+                        rows.add(ReaderRow(page, null, "Page ${page + 1}"))
+                        for (paragraph in found) {
+                            ensureActive()
+                            rows.add(ReaderRow(page, paragraphs.size, paragraph))
+                            paragraphs.add(paragraph)
+                        }
                     }
+                    rows to paragraphs
                 }
                 mutableState.update { it.copy(document = document, loading = false, rows = rows, paragraphs = paragraphs) }
             } catch (error: CancellationException) {
