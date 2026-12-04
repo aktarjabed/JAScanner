@@ -19,6 +19,7 @@ import aktarjabed.com.jaascanner.core.PdfImportBatchLimit
 import aktarjabed.com.jaascanner.core.PdfImportBudget
 import aktarjabed.com.jaascanner.data.AppSettings
 import aktarjabed.com.jaascanner.data.DocumentRepository.ImportTooLargeException
+import aktarjabed.com.jaascanner.data.DocumentRepository.PasswordRequiredException
 import aktarjabed.com.jaascanner.data.LockGrace
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.nav.ScreenNavigation
@@ -162,6 +163,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         val budget = PdfImportBudget()
         var imported = 0
         var unreadable = 0
+        var passwordProtected = 0
         var tooLarge = 0
         var exceedsBatch = 0
         var firstImportedId: Long? = null
@@ -191,6 +193,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 if (autoOcr) container.ocrIndexer.indexInBackground(document.id)
             } catch (error: ImportTooLargeException) {
                 tooLarge++
+            } catch (error: PasswordRequiredException) {
+                // An outside share has no dialog to show, so leave the file out and explain how
+                // the user can finish the import from inside the app.
+                passwordProtected++
             } catch (error: PdfImportBatchLimit) {
                 exceedsBatch++
             } catch (error: CancellationException) {
@@ -203,6 +209,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         if (imported == 1) parts += "Imported 1 PDF."
         if (imported > 1) parts += "Imported $imported PDFs."
         if (unreadable > 0) parts += "$unreadable file(s) could not be read as PDFs."
+        if (passwordProtected > 0) {
+            parts += "$passwordProtected file(s) are password-protected. Import them from the Library and enter the password."
+        }
         if (tooLarge > 0) parts += "$tooLarge file(s) were over the 200 MiB per-file limit."
         if (exceedsBatch > 0) parts += "$exceedsBatch file(s) did not fit the 400 MiB batch limit. Share them separately."
         if (batchCountLimited > 0) parts += "$batchCountLimited file(s) went over the $MAX_EXTERNAL_PDFS_OUTSTANDING-file batch limit. Share them separately."

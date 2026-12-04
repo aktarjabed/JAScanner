@@ -11,6 +11,7 @@ import aktarjabed.com.jaascanner.pdf.NoteInfo
 import aktarjabed.com.jaascanner.pdf.PdfBookmarks
 import aktarjabed.com.jaascanner.pdf.PdfNotes
 import aktarjabed.com.jaascanner.pdf.PdfPageSource
+import aktarjabed.com.jaascanner.pdf.PdfPasswords
 import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.pdf.PdfTextExtractor
 import java.io.File
@@ -36,6 +37,10 @@ data class ViewerUiState(
     val source: PdfPageSource? = null,
     val loading: Boolean = true,
     val unreadable: Boolean = false,
+    /** The open failed because the file is encrypted; the viewer should ask for a password. */
+    val passwordRequired: Boolean = false,
+    val passwordBusy: Boolean = false,
+    val passwordError: String? = null,
     val searchQuery: String = "",
     val searching: Boolean = false,
     val searchMatches: List<Int> = emptyList(),
@@ -83,6 +88,9 @@ class ViewerViewModel(
             it.copy(
                 loading = true,
                 unreadable = false,
+                passwordRequired = false,
+                passwordBusy = false,
+                passwordError = null,
                 searchMatches = emptyList(),
                 searchIndex = 0,
                 searching = false,
@@ -103,7 +111,11 @@ class ViewerViewModel(
 
     /** Run only in viewModelScope on Main, so publication and onCleared cannot interleave. */
     private suspend fun publishSource(document: DocumentEntity, resetPanel: Boolean) {
-        val source = PdfPageSource.open(container.documents.fileOf(document))
+        val file = container.documents.fileOf(document)
+        val source = PdfPageSource.open(file)
+        // PdfRenderer gives no reason for a null open. Only a file PDFBox sees as encrypted should
+        // become a password prompt; a damaged file stays plain "unreadable" and offers no dialog.
+        val encrypted = source == null && withContext(Dispatchers.IO) { PdfPasswords.isEncrypted(file) }
         var published = false
         try {
             currentCoroutineContext().ensureActive()
@@ -116,7 +128,15 @@ class ViewerViewModel(
                 panelJob?.cancel()
             }
             mutableState.update {
-                val fresh = it.copy(document = document, source = source, loading = false, unreadable = source == null)
+                val fresh = it.copy(
+                    document = document,
+                    source = source,
+                    loading = false,
+                    unreadable = source == null,
+                    passwordRequired = encrypted,
+                    passwordBusy = false,
+                    passwordError = null,
+                )
                 if (!resetPanel) fresh else fresh.copy(
                     searchMatches = emptyList(),
                     searchIndex = 0,
@@ -137,8 +157,43 @@ class ViewerViewModel(
 
     fun file(): File? = mutableState.value.document?.let { container.documents.fileOf(it) }
 
+    /** After unlocking, the viewer shows a new row, so actions must follow it, not the old id. */
+    private fun activeDocumentId(): Long = mutableState.value.document?.id ?: documentId
+
+    /**
+     * Decrypts the open document into a new library copy and switches the viewer to it. The
+     * encrypted original is left in the library untouched.
+     */
+    fun openWithPassword(password: String) {
+        PdfPasswords.validatePassword(password)?.let { problem ->
+            mutableState.update { it.copy(passwordError = problem) }
+            return
+        }
+        val document = mutableState.value.document ?: return
+        if (mutableState.value.passwordBusy) return
+        viewModelScope.launch {
+            mutableState.update { it.copy(passwordBusy = true, passwordError = null) }
+            try {
+                val unlocked = container.documents.unlockToLibrary(document, password)
+                publishSource(unlocked, resetPanel = true)
+                container.messenger.post("Unlocked copy created.")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                val message = error.toUserMessage()
+                // Keep the prompt open with the reason, so a mistyped password can be retried.
+                mutableState.update { it.copy(passwordBusy = false, passwordError = message) }
+                container.messenger.post(message)
+            }
+        }
+    }
+
+    fun dismissPasswordPrompt() {
+        mutableState.update { it.copy(passwordRequired = false, passwordBusy = false, passwordError = null) }
+    }
+
     private suspend fun reloadDocument() {
-        val document = container.documents.get(documentId) ?: return
+        val document = container.documents.get(activeDocumentId()) ?: return
         mutableState.update { it.copy(document = document) }
     }
 
@@ -152,14 +207,14 @@ class ViewerViewModel(
 
     fun rename(name: String) {
         viewModelScope.launch {
-            container.documents.rename(documentId, name)
+            container.documents.rename(activeDocumentId(), name)
             reloadDocument()
         }
     }
 
     fun delete(onDone: () -> Unit) {
         viewModelScope.launch {
-            container.documents.delete(listOf(documentId))
+            container.documents.delete(listOf(activeDocumentId()))
             container.messenger.post("Document deleted.")
             onDone()
         }

@@ -42,6 +42,13 @@ sealed interface LibraryFilter {
     data class Folder(val id: Long) : LibraryFilter
 }
 
+/** An import held for a password; [busy] and [error] drive the prompt without hiding it. */
+data class PendingImportPassword(
+    val uri: Uri,
+    val busy: Boolean = false,
+    val error: String? = null,
+)
+
 data class LibraryUiState(
     val documents: List<DocumentSummary> = emptyList(),
     val folders: List<FolderEntity> = emptyList(),
@@ -82,6 +89,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val selection = MutableStateFlow<Set<Long>>(emptySet())
     private val searchRetry = MutableStateFlow(0)
     private val sourceRetry = MutableStateFlow(0)
+    private val pendingPasswordImportState = MutableStateFlow<PendingImportPassword?>(null)
+
+    /** Non-null while an encrypted pick is waiting for the user's password. */
+    val pendingPasswordImport: StateFlow<PendingImportPassword?> = pendingPasswordImportState
 
     /**
      * Ids of documents whose recognised text contains the query. A failed lookup is exposed as
@@ -278,13 +289,52 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun importPdf(uri: Uri, onSaved: ((Long) -> Unit)?) {
-        runLibraryAction {
-            val document = documents.importFromUri(uri, null, DocumentEntity.SOURCE_IMPORT)
+        pendingPasswordImportState.value = null
+        viewModelScope.launch { importPdfNow(uri, password = null, onSaved) }
+    }
+
+    /** Retries an import that was held for a password; a wrong password keeps the prompt open. */
+    fun importPdf(uri: Uri, password: String, onSaved: ((Long) -> Unit)?) {
+        pendingPasswordImportState.update { it?.copy(busy = true, error = null) }
+        viewModelScope.launch { importPdfNow(uri, password, onSaved) }
+    }
+
+    fun cancelPasswordImport() {
+        pendingPasswordImportState.value = null
+    }
+
+    private suspend fun importPdfNow(uri: Uri, password: String?, onSaved: ((Long) -> Unit)?) {
+        try {
+            val document = documents.importFromUri(
+                uri = uri,
+                name = null,
+                source = DocumentEntity.SOURCE_IMPORT,
+                password = password,
+            )
             if (document == null) {
+                pendingPasswordImportState.value = null
                 container.messenger.post("That file is not a readable PDF.")
+                return
+            }
+            pendingPasswordImportState.value = null
+            if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(document.id)
+            onSaved?.invoke(document.id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: DocumentRepository.ImportTooLargeException) {
+            pendingPasswordImportState.value = null
+            container.messenger.post(error.message.orEmpty())
+        } catch (error: DocumentRepository.PasswordRequiredException) {
+            pendingPasswordImportState.value = PendingImportPassword(uri)
+        } catch (error: Exception) {
+            val message = error.toUserMessage()
+            val waiting = pendingPasswordImportState.value
+            if (password != null && waiting != null) {
+                // Keep the prompt (and the typed text) so the user can correct a typo.
+                pendingPasswordImportState.value = waiting.copy(busy = false, error = message)
             } else {
-                if (container.settings.settings.first().autoOcr) container.ocrIndexer.indexInBackground(document.id)
-                onSaved?.invoke(document.id)
+                pendingPasswordImportState.value = null
+                container.messenger.post(message)
             }
         }
     }

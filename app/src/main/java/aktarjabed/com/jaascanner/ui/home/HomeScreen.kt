@@ -56,6 +56,7 @@ import aktarjabed.com.jaascanner.scan.ScannerLauncher
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.LockState
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
+import aktarjabed.com.jaascanner.ui.components.PasswordPrompt
 import aktarjabed.com.jaascanner.ui.components.TextInputDialog
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import aktarjabed.com.jaascanner.ui.nav.Screen
@@ -73,6 +74,7 @@ fun HomeScreen(app: AppViewModel) {
     val scope = rememberCoroutineScope()
     val vm = containerViewModel { LibraryViewModel(it) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val pendingPasswordImport by vm.pendingPasswordImport.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     var renameTarget by remember { mutableStateOf<Long?>(null) }
@@ -412,6 +414,15 @@ fun HomeScreen(app: AppViewModel) {
                 newFolderForMove = false
             },
             onDismiss = { newFolderForMove = false },
+        )
+    }
+    pendingPasswordImport?.let { pending ->
+        PasswordPrompt(
+            busy = pending.busy,
+            error = pending.error,
+            dialogKey = pending.uri,
+            onConfirm = { password -> vm.importPdf(pending.uri, password, onLibrarySaved()) },
+            onDismiss = vm::cancelPasswordImport,
         )
     }
 }
