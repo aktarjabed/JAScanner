@@ -51,7 +51,11 @@ data class CropRect(
     fun isUsable(minFraction: Float = DEFAULT_MIN_FRACTION): Boolean {
         val minimum = minFraction.coerceIn(0f, 1f)
         val rect = clamp()
-        return rect.width >= minimum && rect.height >= minimum
+        // Float subtraction at the clamped boundary can land a hair below the minimum
+        // (0.8f - 0.78f is 0.01999998), so compare with a tolerance rather than rejecting a
+        // drag that the user placed exactly on the limit.
+        val epsilon = 1e-6f
+        return rect.width >= minimum - epsilon && rect.height >= minimum - epsilon
     }
 
     /**
@@ -59,7 +63,12 @@ data class CropRect(
      * caller only has to divide the finger movement by the displayed page size. The opposite
      * edges stay put and the dragged edge is clamped to the page and to [minFraction].
      */
-    fun withHandle(handle: CropHandle, dx: Float, dy: Float, minFraction: Float = DEFAULT_MIN_FRACTION): CropRect {
+    fun withHandle(
+        handle: CropHandle,
+        dx: Float = 0f,
+        dy: Float = 0f,
+        minFraction: Float = DEFAULT_MIN_FRACTION,
+    ): CropRect {
         val rect = clamp()
         val minimum = minFraction.coerceIn(0f, 1f)
         // Important: keep each coerceIn range ordered even when the minimum size is bigger than

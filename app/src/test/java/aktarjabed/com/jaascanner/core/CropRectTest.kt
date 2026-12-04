@@ -61,6 +61,16 @@ class CropRectTest {
     }
 
     @Test
+    fun aCropExactlyAtTheMinimumIsUsable() {
+        // 0.8f - 0.78f is 0.01999998 in float, a hair under the 2% minimum: a drag that lands
+        // exactly on the limit must still be accepted, not rejected by rounding noise.
+        val dragged = CropRect(0.2f, 0.2f, 0.8f, 0.8f).withHandle(CropHandle.Left, dx = 0.58f)
+        assertEquals(0.78f, dragged.left, delta)
+        assertTrue(dragged.isUsable())
+        assertTrue(CropRect(0.1f, 0.1f, 0.12f, 0.12f).isUsable())
+    }
+
+    @Test
     fun aCornerDragMovesBothEdges() {
         val rect = CropRect(0.2f, 0.2f, 0.8f, 0.8f)
         val dragged = rect.withHandle(CropHandle.TopLeft, dx = 0.1f, dy = 0.15f)
