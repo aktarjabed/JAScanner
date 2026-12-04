@@ -3,6 +3,7 @@ package aktarjabed.com.jaascanner.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import aktarjabed.com.jaascanner.core.CardLayout
 import aktarjabed.com.jaascanner.core.PdfCoordinateMapper
@@ -71,6 +72,13 @@ data class CompressOutcome(val originalBytes: Long, val newBytes: Long)
 
 /** One page of a rearranged document: which original page, and an extra clockwise turn in degrees. */
 data class PagePlan(val source: Int, val rotation: Int = 0)
+
+/** One picture for [PdfTools.imagesToPdf], with the orientation and clean-up chosen in review. */
+data class ImagePageSpec(
+    val uri: Uri,
+    val rotationQuarterTurns: Int = 0,
+    val filter: ImageFilter = ImageFilter.Enhanced,
+)
 
 /** Page-level PDF operations. Every function writes a new file and never touches its source. */
 object PdfTools {
@@ -281,6 +289,62 @@ object PdfTools {
                 output.save(target)
             }
         }
+    }
+
+    /**
+     * Saves pictures as pages after the review step, where every page may have its own rotation and
+     * clean-up filter. The existing [imagesToPdf] stays the simple one-filter path used by other tools.
+     */
+    suspend fun imagesToPdf(
+        context: Context,
+        pages: List<ImagePageSpec>,
+        option: PageSizeOption,
+        target: File,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ) {
+        if (pages.isEmpty()) throw PdfToolException("Pick at least one image.")
+        produce(target) {
+            PDDocument().use { output ->
+                pages.forEachIndexed { index, spec ->
+                    val raw = try {
+                        ImageDecoding.decode(context, spec.uri, maxSide = 2800)
+                    } catch (error: Exception) {
+                        throw PdfToolException("Image ${index + 1} could not be read.")
+                    }
+                    // flattenOnWhite may return the decoded bitmap itself or a new one (and recycles
+                    // the decoded source when it does), so only recycle what this function created.
+                    val flat = ImageDecoding.flattenOnWhite(raw)
+                    val filtered = ImageFilters.apply(flat, spec.filter)
+                    val turns = ((spec.rotationQuarterTurns % 4) + 4) % 4
+                    if (turns == 0) {
+                        try {
+                            addImagePage(output, filtered, option)
+                        } finally {
+                            if (filtered !== flat) filtered.recycle()
+                            flat.recycle()
+                        }
+                    } else {
+                        // The turned copy is independent, so release both inputs before JPEG encoding
+                        // rather than holding three full-size pages in memory at once.
+                        val turned = rotated(filtered, turns)
+                        if (filtered !== flat) filtered.recycle()
+                        flat.recycle()
+                        try {
+                            addImagePage(output, turned, option)
+                        } finally {
+                            turned.recycle()
+                        }
+                    }
+                    onProgress(index + 1, pages.size)
+                }
+                output.save(target)
+            }
+        }
+    }
+
+    private fun rotated(source: Bitmap, quarterTurns: Int): Bitmap {
+        val matrix = Matrix().apply { postRotate(90f * quarterTurns) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     /**

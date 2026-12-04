@@ -81,6 +81,34 @@ class ScanSessionTest {
     }
 
     @Test
+    fun removeDropsOnePageAndFreesTheLimit() {
+        val session = ScanSession(maxPages = 2)
+        val first = CapturedPage(tempFile("first"))
+        val second = CapturedPage(tempFile("second"))
+        session.add(first)
+        session.add(second)
+        assertFalse(session.add(CapturedPage(tempFile("third"))))
+
+        assertTrue(session.remove(first))
+        assertEquals(listOf(second), session.snapshot())
+        assertFalse(session.isFull)
+        assertTrue(session.add(CapturedPage(tempFile("third"))))
+
+        assertFalse(session.remove(first))
+    }
+
+    @Test
+    fun removeIsRefusedWhileSaving() {
+        val session = ScanSession()
+        val photo = CapturedPage(tempFile("saving"))
+        session.add(photo)
+        session.beginSave()
+        assertFalse(session.remove(photo))
+        assertEquals(listOf(photo), session.snapshot())
+        session.finishSave(committed = false)
+    }
+
+    @Test
     fun leavingDuringSaveKeepsThePhotoUntilTheWriterFinishes() {
         val session = ScanSession()
         val photo = CapturedPage(tempFile("leave"))

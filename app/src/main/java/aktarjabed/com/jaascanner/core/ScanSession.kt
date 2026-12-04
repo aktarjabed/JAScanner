@@ -32,6 +32,16 @@ class ScanSession(val maxPages: Int = 200) {
     /** Removes the most recent page, returning it so the caller can delete its file. */
     fun removeLast(): CapturedPage? = if (saving || pages.isEmpty()) null else pages.removeAt(pages.lastIndex)
 
+    /**
+     * Removes one page the user deleted in review, so the page limit counts only pages that still
+     * exist. The caller deletes the file; a missing page is not an error (a delayed tap can arrive
+     * after another page removed it).
+     */
+    fun remove(page: CapturedPage): Boolean {
+        if (saving || closed) return false
+        return pages.remove(page)
+    }
+
     /** A copy, so saving cannot be changed by a picture arriving at the same moment. */
     fun snapshot(): List<CapturedPage> = pages.toList()
 
