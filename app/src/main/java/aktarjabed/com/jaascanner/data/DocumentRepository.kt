@@ -92,8 +92,12 @@ class DocumentRepository(
     ): DocumentEntity? = importPdf(uri, name, source, folderId, batch = null, password = password)
 
     /** Outside shares also spend one drain's aggregate byte budget. */
-    internal suspend fun importExternalPdf(uri: Uri, batch: PdfImportBudget): DocumentEntity? =
-        importPdf(uri, null, DocumentEntity.SOURCE_IMPORT, folderId = null, batch = batch, password = null)
+    internal suspend fun importExternalPdf(
+        uri: Uri,
+        batch: PdfImportBudget,
+        password: String? = null,
+    ): DocumentEntity? =
+        importPdf(uri, null, DocumentEntity.SOURCE_IMPORT, folderId = null, batch = batch, password = password)
 
     private suspend fun importPdf(
         uri: Uri,
@@ -202,11 +206,17 @@ class DocumentRepository(
     /**
      * Creates a new, readable library copy of an encrypted [document]. The encrypted original
      * file and row stay untouched, so a later mistyped password can never damage the library.
+     * A null [password] strips permissions-only encryption that already opens with an empty
+     * password, so the platform renderer never sees an encrypted file.
      */
-    suspend fun unlockToLibrary(document: DocumentEntity, password: String): DocumentEntity =
+    suspend fun unlockToLibrary(document: DocumentEntity, password: String?): DocumentEntity =
         withContext(Dispatchers.IO) {
             withPendingOutput(newOutputFile()) {
-                PdfPasswords.unlock(fileOf(document), password, file)
+                if (password == null) {
+                    PdfPasswords.removeEncryption(fileOf(document), file)
+                } else {
+                    PdfPasswords.unlock(fileOf(document), password, file)
+                }
                 commit {
                     registerOutput(file, "${document.name} (unlocked)", document.source, document.folderId)
                 }

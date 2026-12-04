@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -23,11 +24,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import aktarjabed.com.jaascanner.container
 import aktarjabed.com.jaascanner.data.ThemeMode
 import aktarjabed.com.jaascanner.ui.camera.CameraScanScreen
 import aktarjabed.com.jaascanner.ui.cards.CardScanScreen
+import aktarjabed.com.jaascanner.ui.components.PasswordPrompt
 import aktarjabed.com.jaascanner.ui.editor.EditorScreen
 import aktarjabed.com.jaascanner.ui.form.FormScreen
 import aktarjabed.com.jaascanner.ui.home.HomeScreen
@@ -89,6 +92,17 @@ fun JAScannerRoot(app: AppViewModel) {
                         hostState = snackbarHost,
                         modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp),
                     )
+                    val sharedPassword by app.pendingSharedPassword.collectAsStateWithLifecycle()
+                    sharedPassword?.let { pending ->
+                        PasswordPrompt(
+                            busy = pending.busy,
+                            error = pending.error,
+                            dialogKey = pending.uri,
+                            message = "This shared PDF is password-protected. Enter its password to import an unlocked copy.",
+                            onConfirm = app::submitSharedPassword,
+                            onDismiss = app::cancelSharedPassword,
+                        )
+                    }
                 }
             }
         }
