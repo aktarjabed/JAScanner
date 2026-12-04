@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import aktarjabed.com.jaascanner.core.CardLayout
+import aktarjabed.com.jaascanner.core.CropRect
 import aktarjabed.com.jaascanner.core.PdfCoordinateMapper
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -78,6 +79,9 @@ object PdfTools {
     private const val A4_MARGIN_PT = 18f
     private const val FIT_LONG_SIDE_PT = 842f
     private const val CARD_PDF_MEMORY_BYTES = 8L * 1024 * 1024
+
+    /** Anything thinner than this is a degenerate box, not a real crop. */
+    private const val MIN_CROP_PT = 1f
 
     private suspend fun produce(target: File, block: () -> Unit) {
         withContext(Dispatchers.IO) {
@@ -536,6 +540,45 @@ object PdfTools {
                     box.width - 2 * dx,
                     box.height - 2 * dy,
                 )
+            }
+        }
+    }
+
+    /**
+     * Crops the chosen pages to [rect], a rectangle on the page as the user sees it (0..1,
+     * origin top-left). Unlike the percentage crop, this keeps the dragged edges exactly where
+     * they were. A page's /Rotate value is undone first: the preview is drawn rotated, but a
+     * crop box always belongs to the unrotated page. The new box is clamped to the existing
+     * visible box so a crop can never grow a page or leave its media box.
+     */
+    suspend fun cropPages(source: File, pages: List<Int>, rect: CropRect, target: File) {
+        if (pages.isEmpty()) throw PdfToolException("Choose at least one page.")
+        val visual = rect.clamp()
+        if (!visual.isUsable()) throw PdfToolException("The crop area is too small. Drag the handles further apart.")
+        edit(source, target) { document ->
+            requirePagesExist(document, pages)
+            for (index in pages.toSet()) {
+                val page = document.getPage(index)
+                // PDFBox already falls back to the media box and clips it, so this is the box the
+                // platform renderer showed the user.
+                val box = page.cropBox ?: page.mediaBox
+                val unrotated = visual.toUnrotated(page.rotation)
+
+                val xa = box.lowerLeftX + unrotated.left * box.width
+                val xb = box.lowerLeftX + unrotated.right * box.width
+                // CropRect is top-down; PDF user space has its origin at the bottom left.
+                val ya = box.lowerLeftY + (1f - unrotated.top) * box.height
+                val yb = box.lowerLeftY + (1f - unrotated.bottom) * box.height
+
+                val left = min(xa, xb).coerceIn(box.lowerLeftX, box.upperRightX)
+                val right = max(xa, xb).coerceIn(box.lowerLeftX, box.upperRightX)
+                val bottom = min(ya, yb).coerceIn(box.lowerLeftY, box.upperRightY)
+                val top = max(ya, yb).coerceIn(box.lowerLeftY, box.upperRightY)
+
+                if (right - left < MIN_CROP_PT || top - bottom < MIN_CROP_PT) {
+                    throw PdfToolException("The crop area is too small. Drag the handles further apart.")
+                }
+                page.cropBox = PDRectangle(left, bottom, right - left, top - bottom)
             }
         }
     }

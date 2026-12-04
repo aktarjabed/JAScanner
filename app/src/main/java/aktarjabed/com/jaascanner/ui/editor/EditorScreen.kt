@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -136,12 +137,14 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
     val source = state.source
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     val horizontal = rememberScrollState()
+    val pageList = rememberLazyListState()
     // Scroll offset to apply after the page has been re-measured at the new zoom. Set by pinch and
     // double-tap so the point under the fingers stays put instead of the page growing to the right.
     var pendingScroll by remember { mutableStateOf<Int?>(null) }
     var signatureDialog by remember { mutableStateOf(false) }
     var discardDialog by remember { mutableStateOf(false) }
     var clearPageDialog by remember { mutableStateOf(false) }
+    var cropPage by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingScroll) {
         val target = pendingScroll ?: return@LaunchedEffect
         // Two frames: one for the new zoom to be composed, one for the page to be measured at
@@ -177,8 +180,16 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                     TextButton(onClick = vm::undo, enabled = state.marks.isNotEmpty()) { Text("Undo") }
                     TextButton(onClick = vm::redo, enabled = state.undone.isNotEmpty()) { Text("Redo") }
                     TextButton(
+                        onClick = {
+                            source?.let { current ->
+                                cropPage = pageList.firstVisibleItemIndex.coerceIn(0, current.pageCount - 1)
+                            }
+                        },
+                        enabled = source != null && !state.saving && !state.cropping,
+                    ) { Text("Crop") }
+                    TextButton(
                         onClick = { vm.save(app.navigation.onSaved(screenId)) },
-                        enabled = state.marks.isNotEmpty() && !state.saving,
+                        enabled = state.marks.isNotEmpty() && !state.saving && !state.cropping,
                     ) { Text("Save") }
                 },
             )
@@ -247,6 +258,7 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                             val pageWidth = maxWidth * zoom
                             Box(Modifier.fillMaxHeight().horizontalScroll(horizontal)) {
                                 LazyColumn(
+                                    state = pageList,
                                     modifier = Modifier.fillMaxHeight().width(pageWidth),
                                     contentPadding = PaddingValues(vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -275,7 +287,7 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                                     }
                                 }
                             }
-                            if (state.saving) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                            if (state.saving || state.cropping) CircularProgressIndicator(Modifier.align(Alignment.Center))
                         }
                     }
                 }
@@ -322,6 +334,18 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                 clearPageDialog = false
             },
             onDismiss = { clearPageDialog = false },
+        )
+    }
+    val cropIndex = cropPage
+    if (cropIndex != null && source != null && cropIndex in 0 until source.pageCount) {
+        CropScreen(
+            source = source,
+            page = cropIndex,
+            onCancel = { cropPage = null },
+            onApply = { rect ->
+                cropPage = null
+                vm.applyCrop(cropIndex, rect)
+            },
         )
     }
 }
