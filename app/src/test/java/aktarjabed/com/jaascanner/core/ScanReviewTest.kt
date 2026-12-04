@@ -14,7 +14,7 @@ class ScanReviewTest {
     private fun page(name: String, rotation: Int = 0, filter: ImageFilter = ImageFilter.Enhanced): ReviewPage =
         ReviewPage(File("$name.jpg"), rotation, filter)
 
-    private fun names(pages: List<ReviewPage>): List<String> = pages.map { it.file.name }
+    private fun names(pages: List<ReviewPage>): List<String> = pages.map { it.file.nameWithoutExtension }
 
     @Test
     fun rotatingTwiceIsAHalfTurnAndFourTimesIsIdentity() {
