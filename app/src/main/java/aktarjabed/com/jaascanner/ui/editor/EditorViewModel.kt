@@ -18,6 +18,7 @@ import aktarjabed.com.jaascanner.pdf.ImageDecoding
 import aktarjabed.com.jaascanner.pdf.Mark
 import aktarjabed.com.jaascanner.pdf.MarkBox
 import aktarjabed.com.jaascanner.pdf.MarkGeometry
+import aktarjabed.com.jaascanner.pdf.MarkStyle
 import aktarjabed.com.jaascanner.pdf.NoteMark
 import aktarjabed.com.jaascanner.pdf.PdfEditor
 import aktarjabed.com.jaascanner.pdf.PdfPageSource
@@ -27,6 +28,7 @@ import aktarjabed.com.jaascanner.pdf.StampMark
 import aktarjabed.com.jaascanner.pdf.TextBitmaps
 import aktarjabed.com.jaascanner.pdf.TextEditMark
 import aktarjabed.com.jaascanner.pdf.TextFace
+import aktarjabed.com.jaascanner.pdf.TextSnap
 import aktarjabed.com.jaascanner.pdf.TextWord
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import aktarjabed.com.jaascanner.pdf.toUserMessage
@@ -60,6 +62,10 @@ enum class EditorTool {
     Image,
     EditText,
     Note,
+    TextHighlight,
+    TextUnderline,
+    TextStrikeout,
+    Redact,
 }
 
 /** A word the user tapped in Edit text mode, with what was detected about it. */
@@ -146,6 +152,9 @@ class EditorViewModel(
     private var dragStartV = 0f
     private var dragResize = false
 
+    /** Report a failed settings write once, not on every colour tap. */
+    private var memoryErrorReported = false
+
     private fun persist() {
         val current = mutableState.value
         val memory = EditorMemory(
@@ -156,7 +165,20 @@ class EditorViewModel(
             textFace = current.textFace.name,
             recentTexts = current.recentTexts,
         )
-        container.appScope.launch { container.settings.saveEditorMemory(memory) }
+        container.appScope.launch {
+            try {
+                container.settings.saveEditorMemory(memory)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!memoryErrorReported) {
+                    memoryErrorReported = true
+                    container.messenger.post(
+                        "Your editor settings could not be saved. The marks on this page are not affected.",
+                    )
+                }
+            }
+        }
     }
 
     private fun rememberText(text: String) {
@@ -193,6 +215,31 @@ class EditorViewModel(
     fun setTextScale(scale: Float) {
         mutableState.update { it.copy(textScale = scale) }
         persist()
+    }
+
+    /** Repaints the selected mark; marks with no colour of their own are left alone. */
+    fun recolourSelected(color: Int) {
+        endDrag()
+        val selected = mutableState.value.selected ?: return
+        if (!MarkStyle.supportsColor(selected.mark)) return
+        val index = mutableState.value.marks.indexOfFirst { it === selected }
+        if (index < 0) return
+        replaceMark(index, MarkStyle.recolour(selected.mark, color))
+    }
+
+    /** Removes every mark on one page. Used by the deliberate "Clear page" action. */
+    fun clearPage(page: Int) {
+        endDrag()
+        mutableState.update { current ->
+            if (current.marks.none { it.page == page }) {
+                current
+            } else {
+                current.copy(
+                    marks = current.marks.filterNot { it.page == page },
+                    selected = null,
+                )
+            }
+        }
     }
 
     fun setText(text: String) = mutableState.update { it.copy(text = text) }
@@ -379,6 +426,10 @@ class EditorViewModel(
                 pickWord(page, u, v)
                 return
             }
+            EditorTool.TextHighlight, EditorTool.TextUnderline, EditorTool.TextStrikeout -> {
+                pickWordForSnap(page, u, v, current.tool)
+                return
+            }
             EditorTool.Note -> {
                 mutableState.update { it.copy(pendingNote = PendingNote(page, u, v)) }
                 return
@@ -420,6 +471,47 @@ class EditorViewModel(
                     pending = PendingEdit(picked, FontGuessing.guess(picked.fontName), colors.textArgb, colors.backgroundArgb),
                 )
             }
+        }
+    }
+
+    /**
+     * Taps with a text-snap tool find the real word under the finger and build a mark that follows
+     * its box exactly, rather than the finger's rough rectangle.
+     */
+    private fun pickWordForSnap(page: Int, u: Float, v: Float, tool: EditorTool) {
+        val current = mutableState.value
+        val document = current.document ?: return
+        val aspect = current.source?.heightOverWidth(page) ?: 1f
+        val highlight = current.highlightColor
+        val ink = current.penColor
+        viewModelScope.launch {
+            val word = withContext(Dispatchers.IO) {
+                try {
+                    val words = wordCache.computeIfAbsent(page) {
+                        PDDocument.load(container.documents.fileOf(document)).use { pdf ->
+                            PdfTextRuns.analyse(pdf, page).words
+                        }
+                    }
+                    PdfTextRuns.wordAt(words, u, v)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    null
+                }
+            }
+            if (word == null) {
+                container.messenger.post(
+                    "No real text there. Scanned pages need Text recognition before their words can be marked.",
+                )
+                return@launch
+            }
+            val mark: Mark = when (tool) {
+                EditorTool.TextHighlight -> TextSnap.highlight(word, highlight)
+                EditorTool.TextUnderline -> TextSnap.underline(word, ink, aspect)
+                EditorTool.TextStrikeout -> TextSnap.strikeout(word, ink, aspect)
+                else -> return@launch
+            }
+            addMark(word.page, mark)
         }
     }
 
@@ -497,6 +589,9 @@ class EditorViewModel(
                 pending.word.page,
                 TextEditMark(pending.word, clean, pending.textArgb, pending.backgroundArgb, face),
             )
+            // The cached word boxes describe the text as it was before this edit; a second tap
+            // on the same page must not offer the old word again.
+            wordCache.remove(pending.word.page)
             rememberText(clean)
             container.messenger.post(message)
         }

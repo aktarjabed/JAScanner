@@ -17,12 +17,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 /** Hand-written dependency container: one instance for the whole process. */
 class AppContainer(context: Context) {
 
     /** Outlives every screen; used for work that must finish even if the user navigates away. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Serialises read-modify-write changes to a document's contents. A per-screen mutex is not
+     * enough: two viewer screens can edit the same PDF, and the second would otherwise read the
+     * original before the first installed its copy and overwrite that change.
+     */
+    val contentMutex = Mutex()
 
     val messenger = Messenger()
     val database = AppDatabase.build(context)

@@ -16,10 +16,13 @@ import aktarjabed.com.jaascanner.data.db.DocumentSummary
 import aktarjabed.com.jaascanner.pdf.BitmapImageRecoder
 import aktarjabed.com.jaascanner.pdf.ImageDecoding
 import aktarjabed.com.jaascanner.pdf.ImageFilter
+import aktarjabed.com.jaascanner.pdf.NumberPosition
 import aktarjabed.com.jaascanner.pdf.PageImageExporter
+import aktarjabed.com.jaascanner.pdf.PageNumberOptions
 import aktarjabed.com.jaascanner.pdf.PageSizeOption
 import aktarjabed.com.jaascanner.pdf.PdfEditor
 import aktarjabed.com.jaascanner.pdf.PdfImageCompress
+import aktarjabed.com.jaascanner.pdf.PdfPageNumbers
 import aktarjabed.com.jaascanner.pdf.PdfTools
 import aktarjabed.com.jaascanner.pdf.PdfToolException
 import aktarjabed.com.jaascanner.pdf.TextBitmaps
@@ -66,6 +69,12 @@ data class ToolUiState(
     val watermarkImage: Uri? = null,
     val watermarkTiled: Boolean = false,
     val opacity: Float = 0.25f,
+    val numberTemplate: String = "Page {n} of {total}",
+    val numberStart: String = "1",
+    val numberPadding: String = "0",
+    val numberPosition: NumberPosition = NumberPosition.BottomCenter,
+    val numberFontSize: Float = 10f,
+    val numberMargin: Float = 24f,
     val compressMode: CompressMode = CompressMode.KeepText,
     val name: String = "",
     val running: Boolean = false,
@@ -165,6 +174,21 @@ class ToolViewModel(
 
     fun setWatermarkTiled(value: Boolean) = mutableState.update { it.copy(watermarkTiled = value) }
 
+    fun setNumberTemplate(value: String) =
+        mutableState.update { it.copy(numberTemplate = value.take(PdfPageNumbers.MAX_TEMPLATE)) }
+
+    fun setNumberStart(value: String) =
+        mutableState.update { it.copy(numberStart = value.filter(Char::isDigit).take(6)) }
+
+    fun setNumberPadding(value: String) =
+        mutableState.update { it.copy(numberPadding = value.filter(Char::isDigit).take(2)) }
+
+    fun setNumberPosition(value: NumberPosition) = mutableState.update { it.copy(numberPosition = value) }
+
+    fun setNumberFontSize(value: Float) = mutableState.update { it.copy(numberFontSize = value.coerceIn(4f, 72f)) }
+
+    fun setNumberMargin(value: Float) = mutableState.update { it.copy(numberMargin = value.coerceIn(0f, 144f)) }
+
     fun setCompressMode(value: CompressMode) = mutableState.update { it.copy(compressMode = value) }
 
     fun setName(value: String) = mutableState.update { it.copy(name = value) }
@@ -240,6 +264,20 @@ class ToolViewModel(
         WatermarkMode.Picture -> if (s.watermarkImage != null) null else "Choose a picture for the watermark."
     }
 
+    fun numberError(s: ToolUiState): String? {
+        if (s.numberTemplate.isBlank()) return "Enter the text to stamp, with {n} where the number goes."
+        if (s.numberTemplate.length > PdfPageNumbers.MAX_TEMPLATE) {
+            return "Keep the text under ${PdfPageNumbers.MAX_TEMPLATE} characters."
+        }
+        val start = s.numberStart.toIntOrNull() ?: return "Enter the starting number."
+        if (start < 0 || start > 9_999_999) return "Use a starting number from 0 to 9999999."
+        val padding = s.numberPadding.toIntOrNull() ?: return "Enter a padding width, or 0 for none."
+        if (padding !in 0..PdfPageNumbers.MAX_PADDING) {
+            return "Zero-pad to between 0 and ${PdfPageNumbers.MAX_PADDING} digits."
+        }
+        return null
+    }
+
     /** First reason why this tool cannot run, or null when all inputs are valid. */
     fun validationMessage(s: ToolUiState): String? {
         if (s.running) return null
@@ -261,6 +299,7 @@ class ToolViewModel(
             ToolKind.InsertBlank -> blankCountError(s) ?: insertAfterError(s)
             ToolKind.Protect, ToolKind.Unlock -> passwordError(s)
             ToolKind.Watermark -> watermarkError(s)
+            ToolKind.PageNumbers -> pageError(s, allowBlank = true) ?: numberError(s)
             else -> null
         }
     }
@@ -549,6 +588,31 @@ class ToolViewModel(
                 if (settings.autoOcr) container.ocrIndexer.indexInBackground(saved.id)
                 val placement = if (s.watermarkTiled) "repeated across" else "stamped on"
                 ToolOutcome(listOf(saved), message = "Watermark $placement ${saved.pageCount} pages.")
+            }
+            ToolKind.PageNumbers -> {
+                if (document.pageCount == 0) throw PdfToolException("This PDF cannot be read.")
+                val pages = pagesOf(s.pageText, document, blankMeansAll = true)
+                val start = s.numberStart.toIntOrNull()
+                    ?: throw PdfToolException("Enter the starting number.")
+                val target = newOutput()
+                PdfPageNumbers.apply(
+                    file,
+                    target,
+                    PageNumberOptions(
+                        template = s.numberTemplate.trim(),
+                        start = start,
+                        padding = s.numberPadding.toIntOrNull() ?: 0,
+                        position = s.numberPosition,
+                        fontSize = s.numberFontSize,
+                        margin = s.numberMargin,
+                        pages = pages,
+                    ),
+                )
+                val saved = register(target, nameOr(s, "${document.name} (numbered)"))
+                ToolOutcome(
+                    listOf(saved),
+                    message = "Stamped ${pages.size} page(s) with real text, so the numbers print and stay searchable.",
+                )
             }
             ToolKind.ExportImages -> {
                 val pages = pagesOf(s.pageText, document, blankMeansAll = true)

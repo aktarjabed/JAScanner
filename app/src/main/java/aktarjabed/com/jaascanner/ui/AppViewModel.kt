@@ -105,6 +105,17 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun replaceTopIfCurrent(originId: Long, screen: Screen) = navigation.replaceTopIfCurrent(originId, screen)
 
+    /**
+     * Pushes [screen] only when [originId] is still on top, keeping the origin in the back stack.
+     * Used by Home: its app-scoped import/scan callbacks finish after the user may have navigated
+     * away, and must not drop a viewer on top of an unrelated screen. Replacing Home instead
+     * would remove the only place Back can return to.
+     */
+    fun pushIfCurrent(originId: Long, screen: Screen) {
+        if (stack.lastOrNull()?.id != originId) return
+        push(screen)
+    }
+
     fun popToHome() {
         while (stack.size > 1) pop()
     }

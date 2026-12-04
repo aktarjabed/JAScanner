@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -55,7 +54,6 @@ class ViewerViewModel(
 ) : ViewModel() {
 
     private val mutableState = MutableStateFlow(ViewerUiState())
-    private val changeMutex = Mutex()
     val state: StateFlow<ViewerUiState> = mutableState.asStateFlow()
 
     private var pageTexts: List<String>? = null
@@ -272,10 +270,11 @@ class ViewerViewModel(
      */
     private fun change(done: String, work: suspend (source: File, target: File) -> Unit) {
         container.appScope.launch(Dispatchers.Main.immediate) {
-            // Bookmarks and comments rewrite the same PDF. Serialise them so two quick taps
-            // cannot both read the old file and overwrite each other, and read the latest
-            // document only once it is this operation's turn.
-            changeMutex.withLock {
+            // Bookmarks and comments rewrite the same PDF. The app-wide mutex serialises them
+            // across every viewer screen, so two quick taps (or two open documents) cannot both
+            // read the old file and overwrite each other; read the latest only once it is this
+            // operation's turn.
+            container.contentMutex.withLock {
                 val document = mutableState.value.document ?: return@withLock
                 if (viewModelScope.isActive) mutableState.update { it.copy(panelBusy = true) }
                 val target = container.documents.newOutputFile()

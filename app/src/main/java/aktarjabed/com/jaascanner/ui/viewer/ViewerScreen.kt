@@ -61,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -82,10 +83,12 @@ import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.PageView
 import aktarjabed.com.jaascanner.ui.components.TextInputDialog
+import aktarjabed.com.jaascanner.ui.components.doubleTapToZoom
 import aktarjabed.com.jaascanner.ui.components.pinchToZoom
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.nav.ToolKind
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -101,6 +104,10 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
     val source = state.source
 
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    val horizontal = rememberScrollState()
+    // Applied after the page has been re-measured at the new zoom, so a pinch keeps the point
+    // between the fingers under them instead of growing only to the right.
+    var pendingScroll by remember { mutableStateOf<Int?>(null) }
     var night by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -111,6 +118,15 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
     var marksDialog by remember { mutableStateOf(false) }
     var inputNonce by rememberSaveable { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
+    LaunchedEffect(pendingScroll) {
+        val target = pendingScroll ?: return@LaunchedEffect
+        // Let the new zoom compose and the page be measured at its new width before applying the
+        // scroll offset, so ScrollState.maxValue already belongs to the new width.
+        withFrameNanos { }
+        withFrameNanos { }
+        horizontal.scrollTo(target.coerceIn(0, horizontal.maxValue))
+        pendingScroll = null
+    }
 
     val shareNow: () -> Unit = {
         val file = vm.file()
@@ -295,10 +311,25 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                     )
                     else -> {
                         BoxWithConstraints(
-                            Modifier.fillMaxSize().pinchToZoom { factor -> zoom = (zoom * factor).coerceIn(1f, 4f) },
+                            Modifier
+                                .fillMaxSize()
+                                .pinchToZoom { factor, centroid ->
+                                    val old = zoom
+                                    val next = (old * factor).coerceIn(1f, 4f)
+                                    if (next != old) {
+                                        pendingScroll =
+                                            ((horizontal.value + centroid.x) * (next / old) - centroid.x).roundToInt()
+                                        zoom = next
+                                    }
+                                }
+                                .doubleTapToZoom { point ->
+                                    val old = zoom
+                                    val next = if (old > 1.01f) 1f else 2f
+                                    pendingScroll = ((horizontal.value + point.x) * (next / old) - point.x).roundToInt()
+                                    zoom = next
+                                },
                         ) {
                             val pageWidth = maxWidth * zoom
-                            val horizontal = rememberScrollState()
                             Box(Modifier.fillMaxHeight().horizontalScroll(horizontal)) {
                                 LazyColumn(
                                     state = listState,

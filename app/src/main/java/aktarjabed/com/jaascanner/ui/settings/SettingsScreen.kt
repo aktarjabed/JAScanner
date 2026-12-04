@@ -255,21 +255,19 @@ fun SettingsContent(modifier: Modifier = Modifier) {
                 subtitle = "Ask for fingerprint, face or screen lock when opening JAScanner, or after the delay below",
                 checked = settings.appLock,
                 onChange = { enable ->
-                    if (!enable) {
-                        vm.setAppLock(false)
+                    val activity = context.findActivity() as? FragmentActivity
+                    if (activity == null || !AppLock.isAvailable(context)) {
+                        container.messenger.post("Set up a screen lock or fingerprint in your phone settings first.")
                     } else {
-                        val activity = context.findActivity() as? FragmentActivity
-                        if (activity == null || !AppLock.isAvailable(context)) {
-                            container.messenger.post("Set up a screen lock or fingerprint in your phone settings first.")
-                        } else {
-                            AppLock.prompt(
-                                activity = activity,
-                                title = "Turn on app lock",
-                                subtitle = "Confirm it is you",
-                                onSuccess = { vm.setAppLock(true) },
-                                onFailure = { container.messenger.post(it) },
-                            )
-                        }
+                        // Turning the lock off is as sensitive as turning it on: without this
+                        // prompt anyone holding the unlocked phone could remove the protection.
+                        AppLock.prompt(
+                            activity = activity,
+                            title = if (enable) "Turn on app lock" else "Turn off app lock",
+                            subtitle = "Confirm it is you",
+                            onSuccess = { vm.setAppLock(enable) },
+                            onFailure = { container.messenger.post(it) },
+                        )
                     }
                 },
             )
