@@ -82,6 +82,7 @@ import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.PageView
+import aktarjabed.com.jaascanner.ui.components.PasswordPrompt
 import aktarjabed.com.jaascanner.ui.components.TextInputDialog
 import aktarjabed.com.jaascanner.ui.components.doubleTapToZoom
 import aktarjabed.com.jaascanner.ui.components.pinchToZoom
@@ -102,6 +103,8 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
     val state by vm.state.collectAsStateWithLifecycle()
     val document = state.document
     val source = state.source
+    // The unlocked copy is a new row; every tool opened from here must target what is shown.
+    val activeId = document?.id ?: documentId
 
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     val horizontal = rememberScrollState()
@@ -146,7 +149,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
     // Coming back from the page organiser with a page to show.
     LaunchedEffect(app.pendingJump, source) {
         val jump = app.pendingJump
-        if (jump != null && jump.first == documentId && source != null) {
+        if (jump != null && jump.first == activeId && source != null) {
             listState.scrollToItem(jump.second.coerceIn(0, source.pageCount - 1))
             app.clearJump()
         }
@@ -221,15 +224,15 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                                     }
                                     MenuItem("Export pages as images") {
                                         menu = false
-                                        app.push(Screen.Tool(ToolKind.ExportImages, listOf(documentId)))
+                                        app.push(Screen.Tool(ToolKind.ExportImages, listOf(activeId)))
                                     }
                                     MenuItem("Fill in form") {
                                         menu = false
-                                        app.push(Screen.Form(documentId))
+                                        app.push(Screen.Form(activeId))
                                     }
                                     MenuItem("Add password") {
                                         menu = false
-                                        app.push(Screen.Tool(ToolKind.Protect, listOf(documentId)))
+                                        app.push(Screen.Tool(ToolKind.Protect, listOf(activeId)))
                                     }
                                 }
                                 MenuItem(if (document.favorite) "Remove from favorites" else "Add to favorites") {
@@ -256,7 +259,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = false,
-                        onClick = { app.push(Screen.Pages(documentId)) },
+                        onClick = { app.push(Screen.Pages(activeId)) },
                         icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
                         label = { Text("Pages") },
                     )
@@ -271,19 +274,19 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                     )
                     NavigationBarItem(
                         selected = false,
-                        onClick = { app.push(Screen.Editor(documentId)) },
+                        onClick = { app.push(Screen.Editor(activeId)) },
                         icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         label = { Text("Edit") },
                     )
                     NavigationBarItem(
                         selected = false,
-                        onClick = { app.push(Screen.Ocr(documentId)) },
+                        onClick = { app.push(Screen.Ocr(activeId)) },
                         icon = { Icon(Icons.Filled.Menu, contentDescription = null) },
                         label = { Text("Text") },
                     )
                     NavigationBarItem(
                         selected = false,
-                        onClick = { app.push(Screen.Reader(documentId)) },
+                        onClick = { app.push(Screen.Reader(activeId)) },
                         icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
                         label = { Text("Read") },
                     )
@@ -302,7 +305,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                     onQuery = vm::search,
                     onPrevious = { vm.stepMatch(-1) },
                     onNext = { vm.stepMatch(1) },
-                    onOpenOcr = { app.push(Screen.Ocr(documentId)) },
+                    onOpenOcr = { app.push(Screen.Ocr(activeId)) },
                 )
             }
             Box(Modifier.weight(1f).fillMaxWidth().background(if (night) Color.Black else MaterialTheme.colorScheme.surfaceVariant)) {
@@ -310,7 +313,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                     state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     source == null || document == null -> UnreadableMessage(
                         canUnlock = document != null,
-                        onUnlock = { app.replaceTop(Screen.Tool(ToolKind.Unlock, listOf(documentId))) },
+                        onUnlock = { app.replaceTop(Screen.Tool(ToolKind.Unlock, listOf(activeId))) },
                         modifier = Modifier.align(Alignment.Center),
                     )
                     else -> {
@@ -396,7 +399,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
             label = "Page number (1-${source.pageCount})",
             initial = "",
             confirmLabel = "Go",
-            dialogKey = Pair(documentId, inputNonce),
+            dialogKey = Pair(activeId, inputNonce),
             error = gotoError,
             onTextChanged = { gotoError = null },
             onConfirm = { text ->
@@ -417,7 +420,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
             label = "Name",
             initial = document.name,
             confirmLabel = "Rename",
-            dialogKey = Pair(documentId, inputNonce),
+            dialogKey = Pair(activeId, inputNonce),
             onConfirm = {
                 vm.rename(it)
                 renameDialog = false
@@ -435,6 +438,15 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                 vm.delete { app.pop() }
             },
             onDismiss = { deleteDialog = false },
+        )
+    }
+    if (state.passwordRequired) {
+        PasswordPrompt(
+            busy = state.passwordBusy,
+            error = state.passwordError,
+            dialogKey = activeId,
+            onConfirm = vm::openWithPassword,
+            onDismiss = vm::dismissPasswordPrompt,
         )
     }
 }
