@@ -125,6 +125,9 @@ class CameraScanViewModel(private val container: AppContainer) : ViewModel() {
         if (index !in review.indices) return
         val file = review[index].file
         reviewModel.remove(index)
+        // Drop it from the capture session too, otherwise a page deleted here would keep counting
+        // against MAX_PAGES and block new pictures after going back to the camera.
+        session.remove(CapturedPage(file))
         file.delete()
         publishReview()
         pageCount = review.size
