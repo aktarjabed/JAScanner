@@ -202,7 +202,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                                 if (source != null) {
                                     MenuItem("Contents") {
                                         menu = false
-                                        app.push(Screen.Outline(documentId))
+                                        app.push(Screen.Outline(activeId))
                                     }
                                     MenuItem("Print") {
                                         menu = false
