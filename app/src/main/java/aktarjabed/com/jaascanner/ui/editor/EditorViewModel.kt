@@ -9,6 +9,7 @@ import aktarjabed.com.jaascanner.AppContainer
 import aktarjabed.com.jaascanner.core.optionalAfterSave
 import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.core.ColorSampling
+import aktarjabed.com.jaascanner.core.CropRect
 import aktarjabed.com.jaascanner.core.DetectedColors
 import aktarjabed.com.jaascanner.core.FontGuess
 import aktarjabed.com.jaascanner.core.FontGuessing
@@ -24,6 +25,7 @@ import aktarjabed.com.jaascanner.pdf.PdfEditor
 import aktarjabed.com.jaascanner.pdf.PdfPageSource
 import aktarjabed.com.jaascanner.pdf.PdfTextReplace
 import aktarjabed.com.jaascanner.pdf.PdfTextRuns
+import aktarjabed.com.jaascanner.pdf.PdfTools
 import aktarjabed.com.jaascanner.pdf.StampMark
 import aktarjabed.com.jaascanner.pdf.TextBitmaps
 import aktarjabed.com.jaascanner.pdf.TextEditMark
@@ -43,7 +45,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class EditorTool {
@@ -109,6 +113,7 @@ data class EditorUiState(
     val pending: PendingEdit? = null,
     val pendingNote: PendingNote? = null,
     val saving: Boolean = false,
+    val cropping: Boolean = false,
 )
 
 class EditorViewModel(
@@ -594,6 +599,73 @@ class EditorViewModel(
             wordCache.remove(pending.word.page)
             rememberText(clean)
             container.messenger.post(message)
+        }
+    }
+
+    /**
+     * Applies a visual crop to one page in the document being edited. The crop box is written
+     * immediately into the same library file; the page source is then reopened so the preview
+     * matches what will be saved. Marks are intentionally left alone, so undo/redo is unchanged.
+     */
+    fun applyCrop(page: Int, rect: CropRect) {
+        val current = mutableState.value
+        val document = current.document ?: return
+        val source = current.source ?: return
+        if (current.cropping || current.saving) return
+        if (page !in 0 until source.pageCount) return
+        val clean = rect.clamp()
+        if (!clean.isUsable()) {
+            container.messenger.post("The crop area is too small. Drag the handles further apart.")
+            return
+        }
+        mutableState.update { it.copy(cropping = true) }
+        container.appScope.launch(Dispatchers.Main.immediate) {
+            container.contentMutex.withLock {
+                val target = container.documents.newOutputFile()
+                try {
+                    PdfTools.cropPages(container.documents.fileOf(document), listOf(page), clean, target)
+                    val updated = container.documents.replaceContent(document, target)
+                    if (updated == null) {
+                        container.messenger.post("The crop could not be saved. This page is unchanged.")
+                        return@withLock
+                    }
+                    // Reopen only while this editor still exists; the crop itself is already committed.
+                    viewModelScope.launch {
+                        try {
+                            val fresh = PdfPageSource.open(container.documents.fileOf(updated))
+                            if (fresh == null) {
+                                container.messenger.post("Cropped, but the page could not be reopened. Reopen the document.")
+                                return@launch
+                            }
+                            val previous = mutableState.value.source
+                            mutableState.update {
+                                it.copy(
+                                    document = updated,
+                                    source = fresh,
+                                    selected = null,
+                                    pending = null,
+                                    pendingNote = null,
+                                )
+                            }
+                            wordCache.remove(page)
+                            previous?.release()
+                            container.messenger.post("Cropped page ${page + 1}.")
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            container.messenger.post("Cropped. Reopen the document to see the change.")
+                        }
+                    }.join()
+                } catch (error: CancellationException) {
+                    target.delete()
+                    throw error
+                } catch (error: Throwable) {
+                    target.delete()
+                    container.messenger.post(error.toUserMessage())
+                } finally {
+                    if (viewModelScope.isActive) mutableState.update { it.copy(cropping = false) }
+                }
+            }
         }
     }
 
