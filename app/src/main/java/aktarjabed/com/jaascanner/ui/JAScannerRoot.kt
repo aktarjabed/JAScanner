@@ -34,6 +34,7 @@ import aktarjabed.com.jaascanner.ui.home.HomeScreen
 import aktarjabed.com.jaascanner.ui.lock.LockScreen
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.ocr.OcrScreen
+import aktarjabed.com.jaascanner.ui.outline.OutlineScreen
 import aktarjabed.com.jaascanner.ui.pages.PagesScreen
 import aktarjabed.com.jaascanner.ui.reader.ReaderScreen
 import aktarjabed.com.jaascanner.ui.qr.QrScreen
@@ -116,6 +117,7 @@ private fun Navigation(app: AppViewModel) {
                 when (screen) {
                     Screen.Home -> HomeScreen(app)
                     is Screen.Viewer -> ViewerScreen(app, screen.documentId)
+                    is Screen.Outline -> OutlineScreen(app, screen.documentId)
                     is Screen.Editor -> EditorScreen(app, screen.documentId, screen.id)
                     is Screen.Ocr -> OcrScreen(app, screen.documentId)
                     is Screen.Tool -> ToolScreen(app, screen.kind, screen.preselectedIds)

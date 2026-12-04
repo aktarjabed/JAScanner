@@ -38,6 +38,8 @@ sealed interface Screen {
 
     data class Viewer(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
 
+    data class Outline(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
+
     data class Editor(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
 
     data class Ocr(val documentId: Long?, override val id: Long = ScreenIds.next()) : Screen

@@ -197,6 +197,10 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                                     saveLauncher.launch(Formatters.safeFileName(document.name) + ".pdf")
                                 }
                                 if (source != null) {
+                                    MenuItem("Contents") {
+                                        menu = false
+                                        app.push(Screen.Outline(documentId))
+                                    }
                                     MenuItem("Print") {
                                         menu = false
                                         val activity = context.findActivity()
