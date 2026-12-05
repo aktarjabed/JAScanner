@@ -41,9 +41,16 @@ Anything that needs a real phone is listed separately and stays unticked until i
       radio rows announce the field name, option and selected state with a radio role.
 - [x] **`MarkStyle`, `TextSnap`, `PdfPageNumbers`, `RedactGeometry` tests** — 19 new JVM tests in
       `MarkStyleTest`, `TextSnapTest`, `PdfPageNumbersTest` and `RedactGeometryTest`.
-- [ ] **Visual crop with handles** — cropping is still the percentage-based tool; no drag handles on
-      the page.
-- [ ] **Table of contents view** — no outline/TOC screen yet.
+- [x] **Visual crop with handles** — `ui/editor/CropScreen.kt` draws the page with eight corner/edge
+      handles and a dimmed outside area; `core/CropRect.kt` clamps to the page, refuses a crop under
+      2% and maps the on-screen rectangle back through /Rotate. The percentage tool is still listed
+      under Home → Tools.
+- [x] **Table of contents view** — `pdf/PdfOutline.kt` parses the outline (nesting, named
+      destinations, missing targets) and `ui/outline/OutlineScreen.kt` shows it indented; tapping a
+      row opens that page.
+- [x] **Password-protected PDFs** — `pdf/PdfPasswords.kt` detects encryption, asks for the password
+      on open, import and outside shares, and writes a decrypted library copy without touching the
+      original. Permissions-only PDFs (empty user password) are stripped silently.
 
 ## 2. Residual fixes (previously ticked but not done) — all done
 
