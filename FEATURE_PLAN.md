@@ -190,7 +190,7 @@ Rules for every agent:
 3. Whole-suite + `:app:lintDebug` + `:app:assembleDebug` once at the end; fix only real findings.
 4. Bump to 1.0.5 (or the next RC build), build the APK, and publish with the same install notes,
    signing-key warning and "never run on a phone" caveat as 1.0.3/1.0.4 RC1. Extend
-   `docs/1.0.4-phone-checklist.md` (or its successor) with the four new device checks: outline tap,
+   `docs/1.0.5-phone-checklist.md` with the four new device checks: outline tap,
    review rotate/filter, crop drag, encrypted-file password.
 5. Close #2/#3 and comment on #1 with the round-6 + this round's status before the release.
 

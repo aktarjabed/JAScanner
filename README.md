@@ -14,13 +14,21 @@ All-in-one document scanner and PDF toolkit for Android. Original code, built fr
 | What you want | Where to start |
 | --- | --- |
 | Public signed APK | [JAScanner 1.0.3 pre-release](https://github.com/aktarjabed/JAScanner/releases/tag/v1.0.3) |
-| Build from this checkout | **1.0.4 RC1** (`1.0.4-rc1`, build 6). [Build from source](#build-from-source). The signed RC1 APK is not posted on GitHub Releases. |
+| Latest build from this checkout | [JAScanner 1.0.5 preview](https://github.com/aktarjabed/JAScanner/releases/tag/v1.0.5) (`1.0.5`, build 7, debug-signed). [Build from source](#build-from-source). |
 
-JAScanner requires **Android 12L (API 32) or newer**. The public signed 1.0.3 APK uses a different signing key from the published 1.0.2 debug APK and cannot update it in place. The signed RC1 can update the signed 1.0.3 or the signed 1.0.4 logo preview; a locally built debug APK normally cannot. **If Android does not offer Update, stop. Do not uninstall your existing build just to try another one.** Export important PDFs with **Save a copy** and verify they open outside JAScanner. An uninstall removes the app's private library and settings. Also, Android normally blocks installing a lower build number over a higher one.
+JAScanner requires **Android 12L (API 32) or newer**. The public signed 1.0.3 APK uses a different signing key from the published 1.0.2 debug APK and cannot update it in place. This 1.0.5 preview is debug-signed, so it cannot update the signed 1.0.3 (or any RC1 built with the release key). Install the preview on a spare phone or a separate Android user profile, and use sample PDFs. **If Android does not offer Update, stop. Do not uninstall your existing build just to try another one.** Export important PDFs with **Save a copy** and verify they open outside JAScanner. An uninstall removes the app's private library and settings. Also, Android normally blocks installing a lower build number over a higher one.
 
 JAScanner excludes its private library, OCR database, saved signatures and preferences from Android cloud backup and Android device transfer. Manually export the PDFs you need and verify the copies before switching or wiping phones.
 
 ## What's new
+
+**Changes in 1.0.5**
+
+- **Contents:** the viewer reads the PDF's own outline and shows it as an indented table of contents; tapping a row jumps to that page.
+- **Scan review:** captured pages are shown before saving, with rotate and filter, and the built-in camera adds torch, grid and front/back switching.
+- **Visual crop:** the editor draws the page with eight handles; drag them to choose the area and save a copy cropped to it.
+- **Password-protected PDFs:** opening, importing or sharing an encrypted PDF asks for its password, then writes a readable copy. The encrypted original is left untouched; permissions-only files are stripped silently.
+- This preview is **not yet run on a phone** and is debug-signed, so treat the camera, crop gestures and password dialog as unverified. Use sample files only.
 
 **Changes in 1.0.4 RC1**
 
@@ -29,7 +37,7 @@ JAScanner excludes its private library, OCR database, saved signatures and prefe
 - Limits each incoming share to 16 PDFs. Imports run one at a time, with up to 32 pending or active requests, a 200 MiB per-file limit and a 400 MiB total read budget per import batch.
 - Runs one automatic OCR job at a time and preserves newer manually indexed text.
 - Aligns PDFBox Android's Bouncy Castle dependencies on 1.87; PDFBox Android remains on 2.0.27.0.
-- Before a wider release, follow the [physical-phone checklist](docs/1.0.4-phone-checklist.md).
+- Before a wider release, follow the [physical-phone checklist](docs/1.0.5-phone-checklist.md).
 
 **Changes in 1.0.3**
 
@@ -46,19 +54,19 @@ JAScanner excludes its private library, OCR database, saved signatures and prefe
 
 | Area | Features |
 |---|---|
-| Scan | Live edge detection, auto-crop, perspective fix, clean-up filters, multi-page capture up to 500 pages per scan (set in Settings), import from gallery (Google's on-device document scanner), saved as PDF. If Google's scanner is not installed or is out of date, **Scan with this phone's camera** (built-in CameraX fallback, up to 50 pages) takes over automatically |
+| Scan | Live edge detection, auto-crop, perspective fix, clean-up filters, multi-page capture up to 500 pages per scan (set in Settings), import from gallery (Google's on-device document scanner), saved as PDF. If Google's scanner is not installed or is out of date, **Scan with this phone's camera** (built-in CameraX fallback, up to 50 pages) takes over automatically. A review grid shows every captured page before saving, with rotate and filter; the built-in camera adds torch, grid and front/back switching |
 | ID cards | **ID card scan**: capture front, back and any number of further sides (up to 20), each from the camera or the gallery, straightened by the scanner; save all sides on one A4 page at real card width, or one page per side |
 | Library | Grid or list, folders and subfolders (a folder also shows its subfolders' documents), pin documents to the top, favourites, sort, multi-select, rename, delete, search by name **and by text inside scans**. Choose a default folder for new scans in Settings. |
-| Read | Fast PDF viewer, pinch-to-zoom and zoom buttons, night mode, go-to-page, find-in-document (text layer), icon bottom bar (Pages, Marks, Edit, Text, Read), share icon in the top bar, save a copy, print / save as PDF, open PDFs from other apps ("Open with JAScanner" and "Share to JAScanner") |
+| Read | Fast PDF viewer, pinch-to-zoom and zoom buttons, night mode, go-to-page, find-in-document (text layer), icon bottom bar (Pages, Marks, Edit, Text, Read), share icon in the top bar, save a copy, print / save as PDF, open PDFs from other apps ("Open with JAScanner" and "Share to JAScanner"). **Contents** lists the PDF's own outline, and tapping a row jumps to that page |
 | Reading mode | Reflows a PDF's real text to fit the screen at a size you choose, with serif/plain and white/sepia/dark paper, and **read aloud** (on-device text-to-speech, pause/resume/stop, 0.8–1.5× speed, a Hindi voice for mostly-Devanagari text) |
 | Organise pages | A page-thumbnail grid with drag reorder, move-to-position, rotate, delete and duplicate, saved as a new copy. Jump straight to a page from the viewer |
 | Bookmarks and comments | Bookmarks and sticky-note comments stored **inside the PDF itself**, so any reader shows them — add, jump to, and remove from the viewer's Marks panel; comments can also be added as a drawing-tool mark in the editor |
 | Forms | Fill in text boxes, check boxes, radio buttons and single-choice drop-downs of PDF forms, optionally flatten, saved as a new copy |
 | Edit existing text | **Edit text** tool: tap a word on a real-text PDF; the app detects its font, size and colours. If the original font already has the new letters (a one-letter change nearly always does) the PDF's own text is changed, so it looks identical. Otherwise the word is covered and redrawn in a matching font, or in a handwriting-style font (Cursive, Casual) if you choose |
-| Edit and sign | Pen with three widths, freehand highlighter, box highlight, line, arrow, rectangle, ellipse, white-out box, sticky note, typed text (colour, size, typeface incl. Cursive and Casual handwriting styles, today's date, recently typed text one tap away), drawn signature (kept for reuse), your own pictures (logo, stamp, photo), **Select** to move, resize or delete a single mark after placing it, undo and redo, pinch-to-zoom. Saved as a **new copy**; the original is never changed |
+| Edit and sign | Pen with three widths, freehand highlighter, box highlight, line, arrow, rectangle, ellipse, white-out box, sticky note, typed text (colour, size, typeface incl. Cursive and Casual handwriting styles, today's date, recently typed text one tap away), drawn signature (kept for reuse), your own pictures (logo, stamp, photo), **Select** to move, resize or delete a single mark after placing it, undo and redo, pinch-to-zoom, and **Crop** with eight drag handles. Saved as a **new copy**; the original is never changed |
 | Organise | Merge, extract pages, split into equal parts or into named page ranges, rotate pages, reorder pages (drag in the page grid, or type the new order), insert blank pages, insert pages from another document, trim margins, delete pages |
 | Convert | Images to PDF: A0 to A6, US Letter or match each picture; reorder or remove single pictures; clean-up filters (Enhanced, Grayscale, Black and white that copes with shadows, Lighten, Magic colour, Strong contrast). PDF to JPEG images (share or save to gallery) |
-| Shrink and protect | Compress, in two modes — **keep text** (re-compresses only the pictures inside the PDF; real text stays real, selectable text) or **smallest** (the original approach: every page becomes a picture) — add password (AES-128), remove password (when you know it), watermark in text or your own picture, stamped once or **repeated across the whole page** |
+| Shrink and protect | Compress, in two modes — **keep text** (re-compresses only the pictures inside the PDF; real text stays real, selectable text) or **smallest** (the original approach: every page becomes a picture) — add password (AES-128), remove password (when you know it), watermark in text or your own picture, stamped once or **repeated across the whole page**. Open a password-protected PDF by entering its password; JAScanner asks on open, import and share, stores a readable copy, and leaves the encrypted original alone |
 | OCR | On-device text recognition (Latin and Devanagari scripts): copy, share, save `.txt`, make a scan searchable in the library, or **save a searchable PDF copy** with the recognised text hidden under each scanned page (selectable and searchable in any PDF reader; pages that already have real text are left alone) |
 | QR and barcodes | Scan any code, create QR codes and share them as pictures |
 | Security | Optional fingerprint / face / screen-lock gate with a configurable delay (immediately, 30 seconds, 1 or 5 minutes), hide app preview and block screenshots |
@@ -97,14 +105,14 @@ To install the APK on the same phone, copy it to **Downloads** and open it with 
 
 ## Validation
 
-| Check | Result for 1.0.4 RC1 |
+| Check | Result for 1.0.5 |
 | --- | --- |
-| Gradle JVM tests | 169 passed, 0 failed, 0 skipped. |
-| Android lint | 0 errors, 15 warnings in `lintDebug`; `lintVitalRelease` passed. |
-| Android build | Debug UI test APK and minified release APK built successfully. |
-| APK checks | Release signature and 16 KiB ZIP alignment verified; compiled manifest and resources declare the private-data backup exclusions. |
-| PDF checks | Host checks covered password protection, wrong-password rejection, unlocking and page retention. The Android password test compiled but was not run on a device. |
-| Physical phone | Pending for RC1. A historical Pages regression passed on Android 12L for version 1.0.2. |
+| Gradle JVM tests | 225 passed, 0 failed, 0 skipped. |
+| Android lint | 0 errors, 25 warnings in `lintDebug`. |
+| Android build | Debug APK built successfully (version 1.0.5, versionCode 7). |
+| APK checks | Android debug signature verified and 16 KiB ZIP alignment checked. |
+| PDF checks | JVM tests cover password rules, decrypt round-trips, outline parsing, scan-review state and crop geometry. Encrypted files and the new gestures were not opened or dragged on a device. |
+| Physical phone | Pending for 1.0.5; no Android device is available here. |
 
 To reproduce the build checks from the repository root:
 
@@ -113,7 +121,7 @@ To reproduce the build checks from the repository root:
 ./gradlew :app:assembleRelease :app:lintVitalRelease
 ```
 
-With an Android device connected, run the Android tests with `./gradlew :app:connectedDebugAndroidTest`. Use a separate test device or profile if the signed app is already installed; a different debug signature can prevent installation. The [physical-phone checklist](docs/1.0.4-phone-checklist.md) covers the signed APK upgrade, camera, App Lock, OCR and exports.
+With an Android device connected, run the Android tests with `./gradlew :app:connectedDebugAndroidTest`. Use a separate test device or profile if the signed app is already installed; a different debug signature can prevent installation. The [physical-phone checklist](docs/1.0.5-phone-checklist.md) covers the APK upgrade, camera, App Lock, OCR, exports, outline, scan review, crop and encrypted files.
 
 The [audit](AUDIT.md) records earlier PDF checks and reliability fixes. The [fix plan](FIX_PLAN.md) and [tracking issue](https://github.com/aktarjabed/JAScanner/issues/1) cover remaining work. See also the [feature comparison](COMPARISON.md).
 

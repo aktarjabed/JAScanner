@@ -112,6 +112,10 @@ See the file listing in the appendix at the end of this file.
 - Rotate page 2 by 90°, then sign page 2 and check the signature is upright in another PDF viewer.
 - Merge two documents; split into 1-page files; delete the last page; try deleting all pages (must refuse).
 - Add a password, reopen (viewer shows "cannot be shown" with *Remove the password*), unlock.
+- Outline: open a PDF whose own outline has nested entries; open **Contents**, tap a child row and confirm the viewer lands on the right page. Repeat with an entry whose destination is missing (it must be disabled, not crash).
+- Scan review: capture three pages, rotate one, apply a filter, and save. Confirm the review grid order matches the saved PDF and the filter survived.
+- Visual crop: drag a corner and an edge handle, check the crop never shrinks below 2% or leaves the page, then crop a rotated page and confirm the visible area matches the saved copy.
+- Encrypted PDF: open, import and share a password-protected sample. A wrong password must keep the prompt open; the right one must create a readable copy. Confirm the original still asks for its password in another reader and no password is retained after rotation.
 - Compress a 20-page scan and compare sizes; share a PDF to another app; open a PDF from Files and from WhatsApp.
 - Turn on app lock, background the app for over 30 s, return (must ask to unlock). Turn on screenshot blocking.
 

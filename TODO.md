@@ -7,12 +7,14 @@ Anything that needs a real phone is listed separately and stays unticked until i
 ## 0. Where this stands
 
 - The round-6 work that was cut off on 23 Nov (free-usage limit, mid-edit in `TextSnapTest.kt`)
-  was finished here. The app now compiles, the suite is **135 tests with 0 failures**, and the
-  debug APK builds.
+  was finished here and rebased onto `origin/main` (1.0.4-rc1). The four follow-up workstreams
+  (outline, scan review, visual crop, password-protected PDFs) are merged on `round6-wip`.
+- The suite is **225 tests with 0 failures**, `:app:lintDebug` reports 0 errors and 25 warnings,
+  and the debug APK builds as **1.0.5** (versionCode 7).
 - The earlier recheck (25 Nov) had already repaired the broken `RedactMark` preview branch and the
   wrong `PdfPageNumbersTest` expectation, corrected `TODO.md`, and fast-forwarded local `main` to
   `origin/main` (`3e17a01`).
-- Everything below is in the working tree and **uncommitted**. No commit has been made.
+- Everything below is committed on `round6-wip`; `main` is still at upstream 1.0.4-rc1.
 - The PDF-level helpers are now reachable from the UI; the device-only checks still cannot be done
   in Termux and stay unticked.
 
@@ -102,15 +104,14 @@ Anything that needs a real phone is listed separately and stays unticked until i
 - [x] **#25** Test gaps (closed).
 - [x] **#26** App-scoped save navigation — Home callbacks use `pushIfCurrent`.
 
-## 4. Build and test evidence (2 Dec 2026)
+## 4. Build and test evidence (6 Dec 2026)
 
 | Check | Result |
 |---|---|
-| `./gradlew :app:testDebugUnitTest` | **135 tests, 0 failures, 0 errors** |
-| `./gradlew :app:assembleDebug` | Produces `app/build/outputs/apk/debug/app-debug.apk` |
-| `./gradlew :app:lintDebug` | **0 errors, 26 warnings** |
-| `git diff --check` | clean |
-| APK version | 1.0.1 / versionCode 2, same as the published `v1.0.1-debug` release |
+| `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` | **225 tests, 0 failures**; lint **0 errors, 25 warnings**; debug APK built |
+| `./gradlew :app:assembleDebug` output | `app/build/outputs/apk/debug/app-debug.apk` (106 MB) |
+| APK signature and alignment | Android debug certificate; 16 KiB ZIP alignment checked |
+| APK version | **1.0.5 / versionCode 7** |
 
 These prove the Kotlin compiles and the pure logic tests pass. They do **not** prove the Android/PDF
 runtime behaviour on a device. In particular, redaction, page numbers and the new gestures have
@@ -127,3 +128,7 @@ never been run against a real document or phone.
 - [ ] Pinch/double-tap zoom in Viewer and Editor, checking the point under the fingers stays put.
 - [ ] TalkBack pass over Library, Viewer, Editor and Settings.
 - [ ] Confirm the merged manifest still declares only Camera as JAScanner's own runtime permission.
+- [ ] Outline: open a PDF with a nested outline, tap a child row and confirm it lands on the right page; try a broken destination.
+- [ ] Scan review: capture three pages, rotate one and apply a filter, then save and confirm the order and appearance.
+- [ ] Visual crop: drag a corner and an edge handle, check the crop cannot fall below 2%, rotate the page and repeat.
+- [ ] Encrypted PDF: open, import and share a password-protected sample; check a wrong password keeps the prompt, a right one creates a readable copy, and the original stays encrypted.
