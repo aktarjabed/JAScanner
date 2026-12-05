@@ -110,12 +110,31 @@ class ViewerViewModel(
     }
 
     /** Run only in viewModelScope on Main, so publication and onCleared cannot interleave. */
-    private suspend fun publishSource(document: DocumentEntity, resetPanel: Boolean) {
-        val file = container.documents.fileOf(document)
-        val source = PdfPageSource.open(file)
-        // PdfRenderer gives no reason for a null open. Only a file PDFBox sees as encrypted should
-        // become a password prompt; a damaged file stays plain "unreadable" and offers no dialog.
-        val encrypted = source == null && withContext(Dispatchers.IO) { PdfPasswords.isEncrypted(file) }
+    private suspend fun publishSource(initial: DocumentEntity, resetPanel: Boolean) {
+        var document = initial
+        var file = container.documents.fileOf(document)
+        var source = PdfPageSource.open(file)
+        if (source == null && withContext(Dispatchers.IO) { PdfPasswords.isEncrypted(file) } &&
+            !withContext(Dispatchers.IO) { PdfPasswords.requiresPassword(file) }
+        ) {
+            // A permissions-only PDF opens with an empty password, so asking for one would be a
+            // dead end. Strip the encryption into a readable copy instead, as the import does.
+            try {
+                document = container.documents.unlockToLibrary(document, password = null)
+                file = container.documents.fileOf(document)
+                source = PdfPageSource.open(file)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // Leave it "unreadable": the dialog cannot accept the empty password it needs.
+            }
+        }
+        // PdfRenderer gives no reason for a null open. Only a file PDFBox sees as encrypted *and*
+        // not openable with an empty password should become a prompt; a damaged file stays plain
+        // "unreadable" and offers no dialog.
+        val encrypted = source == null && withContext(Dispatchers.IO) {
+            PdfPasswords.isEncrypted(file) && PdfPasswords.requiresPassword(file)
+        }
         var published = false
         try {
             currentCoroutineContext().ensureActive()

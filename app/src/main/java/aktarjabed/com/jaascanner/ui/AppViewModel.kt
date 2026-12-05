@@ -21,11 +21,17 @@ import aktarjabed.com.jaascanner.data.AppSettings
 import aktarjabed.com.jaascanner.data.DocumentRepository.ImportTooLargeException
 import aktarjabed.com.jaascanner.data.DocumentRepository.PasswordRequiredException
 import aktarjabed.com.jaascanner.data.LockGrace
+import aktarjabed.com.jaascanner.pdf.PdfPasswords
+import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.nav.ScreenNavigation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** One of these per screen on the back stack, so a screen's ViewModels die when it is popped. */
@@ -34,6 +40,9 @@ class ScreenOwner : ViewModelStoreOwner {
 }
 
 enum class LockState { Checking, SettingsUnavailable, Locked, Unlocked }
+
+/** One outside share held at the password prompt; [busy] and [error] drive the dialog. */
+data class SharedPasswordImport(val uri: Uri, val busy: Boolean = false, val error: String? = null)
 
 /** Holds the back stack, the app-lock state and requests that arrive from outside (intents). */
 class AppViewModel(private val container: AppContainer) : ViewModel() {
@@ -61,6 +70,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val pendingExternal = ExternalPdfQueue<Uri>()
     private var externalImportJob: Job? = null
     private var externalIntakeLimited = false
+
+    /** A shared PDF waiting for its password; the rest of the share queue waits behind it. */
+    private val pendingSharedPasswordState = MutableStateFlow<SharedPasswordImport?>(null)
+    val pendingSharedPassword: StateFlow<SharedPasswordImport?> = pendingSharedPasswordState.asStateFlow()
 
     var settings by mutableStateOf<AppSettings?>(null)
         private set
@@ -135,6 +148,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun drainPendingImports() {
         if (!activityStarted || lockState != LockState.Unlocked || externalImportJob != null || !pendingExternal.hasPending) return
+        // One share is held at the password prompt: keep the rest queued so two prompts can never
+        // race and the held file is not skipped while the user is typing.
+        if (pendingSharedPasswordState.value != null) return
 
         // Assign before launch: even a coroutine that completes without suspending clears this
         // slot exactly once, rather than leaving a completed Job masquerading as an active drain.
@@ -163,7 +179,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         val budget = PdfImportBudget()
         var imported = 0
         var unreadable = 0
-        var passwordProtected = 0
         var tooLarge = 0
         var exceedsBatch = 0
         var firstImportedId: Long? = null
@@ -194,9 +209,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             } catch (error: ImportTooLargeException) {
                 tooLarge++
             } catch (error: PasswordRequiredException) {
-                // An outside share has no dialog to show, so leave the file out and explain how
-                // the user can finish the import from inside the app.
-                passwordProtected++
+                // Hold this share and ask for its password; the rest of the queue resumes after.
+                pendingSharedPasswordState.value = SharedPasswordImport(uri)
+                break
             } catch (error: PdfImportBatchLimit) {
                 exceedsBatch++
             } catch (error: CancellationException) {
@@ -209,9 +224,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         if (imported == 1) parts += "Imported 1 PDF."
         if (imported > 1) parts += "Imported $imported PDFs."
         if (unreadable > 0) parts += "$unreadable file(s) could not be read as PDFs."
-        if (passwordProtected > 0) {
-            parts += "$passwordProtected file(s) are password-protected. Import them from the Library and enter the password."
-        }
         if (tooLarge > 0) parts += "$tooLarge file(s) were over the 200 MiB per-file limit."
         if (exceedsBatch > 0) parts += "$exceedsBatch file(s) did not fit the 400 MiB batch limit. Share them separately."
         if (batchCountLimited > 0) parts += "$batchCountLimited file(s) went over the $MAX_EXTERNAL_PDFS_OUTSTANDING-file batch limit. Share them separately."
@@ -223,6 +235,56 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         if (imported == 1 && activityStarted && lockState == LockState.Unlocked && !pendingExternal.hasPending) {
             firstImportedId?.let(openImported)
         }
+    }
+
+    /**
+     * Retries the held share with [password]. A wrong password keeps the prompt open with the
+     * reason, and no file is left behind because the import copy is only committed on success.
+     */
+    fun submitSharedPassword(password: String) {
+        val pending = pendingSharedPasswordState.value ?: return
+        if (pending.busy) return
+        PdfPasswords.validatePassword(password)?.let { problem ->
+            pendingSharedPasswordState.update { it?.copy(error = problem) }
+            return
+        }
+        pendingSharedPasswordState.update { it?.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val worker = container.documents.externalImportWorker
+            if (!worker.tryLock()) {
+                pendingSharedPasswordState.value = null
+                container.messenger.post("Another PDF import is open. Share the file again when it finishes.")
+                drainPendingImports()
+                return@launch
+            }
+            try {
+                val document = container.documents.importExternalPdf(pending.uri, PdfImportBudget(), password)
+                pendingSharedPasswordState.value = null
+                if (document == null) {
+                    container.messenger.post("That file is not a readable PDF.")
+                } else {
+                    if (settings?.autoOcr == true) container.ocrIndexer.indexInBackground(document.id)
+                    navigation.onExternalImport()(document.id)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ImportTooLargeException) {
+                pendingSharedPasswordState.value = null
+                container.messenger.post(error.message.orEmpty())
+            } catch (error: Throwable) {
+                // Keep the dialog open so the user can fix a typo; the import copy is already gone.
+                pendingSharedPasswordState.update { it?.copy(busy = false, error = error.toUserMessage()) }
+            } finally {
+                worker.unlock()
+                drainPendingImports()
+            }
+        }
+    }
+
+    /** Gives up on the held share; the rest of the queue resumes. */
+    fun cancelSharedPassword() {
+        pendingSharedPasswordState.value = null
+        drainPendingImports()
     }
 
     fun requestJump(documentId: Long, page: Int) {
