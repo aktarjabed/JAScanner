@@ -49,6 +49,8 @@ class FormViewModel(private val container: AppContainer, private val documentId:
                         loading = false,
                     )
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 mutableState.update { it.copy(document = document, loading = false, message = error.toUserMessage()) }
             }

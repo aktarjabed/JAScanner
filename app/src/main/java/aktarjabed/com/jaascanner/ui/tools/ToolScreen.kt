@@ -60,6 +60,7 @@ import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.data.ShareHelper
 import aktarjabed.com.jaascanner.pdf.ImageDecoding
 import aktarjabed.com.jaascanner.pdf.ImageFilter
+import aktarjabed.com.jaascanner.pdf.NumberPosition
 import aktarjabed.com.jaascanner.pdf.PageImageExporter
 import aktarjabed.com.jaascanner.pdf.PageSizeOption
 import aktarjabed.com.jaascanner.pdf.toUserMessage
@@ -68,6 +69,7 @@ import aktarjabed.com.jaascanner.ui.components.SectionTitle
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import aktarjabed.com.jaascanner.ui.nav.Screen
 import aktarjabed.com.jaascanner.ui.nav.ToolKind
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -84,9 +86,36 @@ fun ToolScreen(app: AppViewModel, kind: ToolKind, preselected: List<Long>) {
     val validationMessage = vm.validationMessage(state)
     val pageError = when (kind) {
         ToolKind.Extract, ToolKind.DeletePages -> vm.pageError(state, allowBlank = false)
-        ToolKind.ExportImages, ToolKind.Rotate, ToolKind.Crop -> vm.pageError(state, allowBlank = true)
+        ToolKind.ExportImages, ToolKind.Rotate, ToolKind.Crop, ToolKind.PageNumbers ->
+            vm.pageError(state, allowBlank = true)
         ToolKind.InsertFromPdf -> vm.insertPageError(state)
         else -> null
+    }
+    val numberTemplateError = if (kind == ToolKind.PageNumbers && state.numberTemplate.isBlank()) {
+        "Enter the text to stamp."
+    } else {
+        null
+    }
+    val numberStartError = if (kind == ToolKind.PageNumbers) {
+        val start = state.numberStart.toIntOrNull()
+        when {
+            start == null -> "Enter the starting number."
+            start < 0 -> "Use 0 or more."
+            start > 9_999_999 -> "Use 9999999 or less."
+            else -> null
+        }
+    } else {
+        null
+    }
+    val numberPaddingError = if (kind == ToolKind.PageNumbers) {
+        val padding = state.numberPadding.toIntOrNull()
+        when {
+            padding == null -> "Enter a padding width, or 0 for none."
+            padding !in 0..12 -> "Use 0 to 12."
+            else -> null
+        }
+    } else {
+        null
     }
     val rangesError = if (kind == ToolKind.Split && state.splitByRanges) vm.rangesError(state) else null
     val perFileError = if (kind == ToolKind.Split && !state.splitByRanges) vm.perFileError(state) else null
@@ -366,6 +395,69 @@ fun ToolScreen(app: AppViewModel, kind: ToolKind, preselected: List<Long>) {
                             }
                             Text("Strength ${(state.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
                             Slider(value = state.opacity, onValueChange = vm::setOpacity, valueRange = 0.1f..0.8f)
+                        }
+                        ToolKind.PageNumbers -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PageField(
+                                state.pageText, "Pages (leave empty for all)", vm::setPageText, error = pageError,
+                            )
+                            OutlinedTextField(
+                                value = state.numberTemplate,
+                                onValueChange = vm::setNumberTemplate,
+                                label = { Text("Text to stamp") },
+                                singleLine = true,
+                                isError = numberTemplateError != null,
+                                supportingText = {
+                                    Text(numberTemplateError ?: "{n} is this page's number, {total} is the page count.")
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            PageField(
+                                state.numberStart, "Start at", vm::setNumberStart,
+                                error = numberStartError, keyboardType = KeyboardType.Number,
+                            )
+                            PageField(
+                                state.numberPadding, "Zero-pad to digits (0 = off)", vm::setNumberPadding,
+                                error = numberPaddingError, keyboardType = KeyboardType.Number,
+                            )
+                            Text("Position", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                NumberPosition.entries.forEach { option ->
+                                    FilterChip(
+                                        selected = state.numberPosition == option,
+                                        onClick = { vm.setNumberPosition(option) },
+                                        label = { Text(option.label) },
+                                    )
+                                }
+                            }
+                            Text(
+                                "Size ${state.numberFontSize.roundToInt()} pt",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Slider(
+                                value = state.numberFontSize,
+                                onValueChange = vm::setNumberFontSize,
+                                valueRange = 6f..24f,
+                                steps = 17,
+                            )
+                            Text(
+                                "Margin ${state.numberMargin.roundToInt()} pt",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Slider(
+                                value = state.numberMargin,
+                                onValueChange = vm::setNumberMargin,
+                                valueRange = 0f..72f,
+                                steps = 23,
+                            )
+                            Text(
+                                "For Bates numbering use a template such as CASE-{n} and set the start number to " +
+                                    "continue from an earlier file. The numbers are real text, so they print and stay searchable.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         ToolKind.ImagesToPdf -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Page size", style = MaterialTheme.typography.labelLarge)

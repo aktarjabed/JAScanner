@@ -45,16 +45,6 @@ object PdfTextRuns {
     }
 
     /** The word under a tap, or the nearest one within a small distance. */
-    fun wordAt(words: List<TextWord>, u: Float, v: Float, tolerance: Float = 0.02f): TextWord? {
-        words.firstOrNull { u in it.u0..it.u1 && v in it.v0..it.v1 }?.let { return it }
-        return words
-            .map { word ->
-                val dx = maxOf(word.u0 - u, 0f, u - word.u1)
-                val dy = maxOf(word.v0 - v, 0f, v - word.v1)
-                word to (dx * dx + dy * dy)
-            }
-            .filter { it.second <= tolerance * tolerance }
-            .minByOrNull { it.second }
-            ?.first
-    }
+    fun wordAt(words: List<TextWord>, u: Float, v: Float, tolerance: Float = 0.02f): TextWord? =
+        TextSelection.wordIndexAt(words, u, v, tolerance)?.let { words[it] }
 }

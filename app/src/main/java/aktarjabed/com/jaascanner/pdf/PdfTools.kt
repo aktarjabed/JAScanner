@@ -3,8 +3,10 @@ package aktarjabed.com.jaascanner.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import aktarjabed.com.jaascanner.core.CardLayout
+import aktarjabed.com.jaascanner.core.CropRect
 import aktarjabed.com.jaascanner.core.PdfCoordinateMapper
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -72,12 +74,22 @@ data class CompressOutcome(val originalBytes: Long, val newBytes: Long)
 /** One page of a rearranged document: which original page, and an extra clockwise turn in degrees. */
 data class PagePlan(val source: Int, val rotation: Int = 0)
 
+/** One picture for [PdfTools.imagesToPdf], with the orientation and clean-up chosen in review. */
+data class ImagePageSpec(
+    val uri: Uri,
+    val rotationQuarterTurns: Int = 0,
+    val filter: ImageFilter = ImageFilter.Enhanced,
+)
+
 /** Page-level PDF operations. Every function writes a new file and never touches its source. */
 object PdfTools {
 
     private const val A4_MARGIN_PT = 18f
     private const val FIT_LONG_SIDE_PT = 842f
     private const val CARD_PDF_MEMORY_BYTES = 8L * 1024 * 1024
+
+    /** Anything thinner than this is a degenerate box, not a real crop. */
+    private const val MIN_CROP_PT = 1f
 
     private suspend fun produce(target: File, block: () -> Unit) {
         withContext(Dispatchers.IO) {
@@ -281,6 +293,62 @@ object PdfTools {
                 output.save(target)
             }
         }
+    }
+
+    /**
+     * Saves pictures as pages after the review step, where every page may have its own rotation and
+     * clean-up filter. The existing [imagesToPdf] stays the simple one-filter path used by other tools.
+     */
+    suspend fun imagesToPdf(
+        context: Context,
+        pages: List<ImagePageSpec>,
+        option: PageSizeOption,
+        target: File,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ) {
+        if (pages.isEmpty()) throw PdfToolException("Pick at least one image.")
+        produce(target) {
+            PDDocument().use { output ->
+                pages.forEachIndexed { index, spec ->
+                    val raw = try {
+                        ImageDecoding.decode(context, spec.uri, maxSide = 2800)
+                    } catch (error: Exception) {
+                        throw PdfToolException("Image ${index + 1} could not be read.")
+                    }
+                    // flattenOnWhite may return the decoded bitmap itself or a new one (and recycles
+                    // the decoded source when it does), so only recycle what this function created.
+                    val flat = ImageDecoding.flattenOnWhite(raw)
+                    val filtered = ImageFilters.apply(flat, spec.filter)
+                    val turns = ((spec.rotationQuarterTurns % 4) + 4) % 4
+                    if (turns == 0) {
+                        try {
+                            addImagePage(output, filtered, option)
+                        } finally {
+                            if (filtered !== flat) filtered.recycle()
+                            flat.recycle()
+                        }
+                    } else {
+                        // The turned copy is independent, so release both inputs before JPEG encoding
+                        // rather than holding three full-size pages in memory at once.
+                        val turned = rotated(filtered, turns)
+                        if (filtered !== flat) filtered.recycle()
+                        flat.recycle()
+                        try {
+                            addImagePage(output, turned, option)
+                        } finally {
+                            turned.recycle()
+                        }
+                    }
+                    onProgress(index + 1, pages.size)
+                }
+                output.save(target)
+            }
+        }
+    }
+
+    private fun rotated(source: Bitmap, quarterTurns: Int): Bitmap {
+        val matrix = Matrix().apply { postRotate(90f * quarterTurns) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     /**
@@ -536,6 +604,45 @@ object PdfTools {
                     box.width - 2 * dx,
                     box.height - 2 * dy,
                 )
+            }
+        }
+    }
+
+    /**
+     * Crops the chosen pages to [rect], a rectangle on the page as the user sees it (0..1,
+     * origin top-left). Unlike the percentage crop, this keeps the dragged edges exactly where
+     * they were. A page's /Rotate value is undone first: the preview is drawn rotated, but a
+     * crop box always belongs to the unrotated page. The new box is clamped to the existing
+     * visible box so a crop can never grow a page or leave its media box.
+     */
+    suspend fun cropPages(source: File, pages: List<Int>, rect: CropRect, target: File) {
+        if (pages.isEmpty()) throw PdfToolException("Choose at least one page.")
+        val visual = rect.clamp()
+        if (!visual.isUsable()) throw PdfToolException("The crop area is too small. Drag the handles further apart.")
+        edit(source, target) { document ->
+            requirePagesExist(document, pages)
+            for (index in pages.toSet()) {
+                val page = document.getPage(index)
+                // PDFBox already falls back to the media box and clips it, so this is the box the
+                // platform renderer showed the user.
+                val box = page.cropBox ?: page.mediaBox
+                val unrotated = visual.toUnrotated(page.rotation)
+
+                val xa = box.lowerLeftX + unrotated.left * box.width
+                val xb = box.lowerLeftX + unrotated.right * box.width
+                // CropRect is top-down; PDF user space has its origin at the bottom left.
+                val ya = box.lowerLeftY + (1f - unrotated.top) * box.height
+                val yb = box.lowerLeftY + (1f - unrotated.bottom) * box.height
+
+                val left = min(xa, xb).coerceIn(box.lowerLeftX, box.upperRightX)
+                val right = max(xa, xb).coerceIn(box.lowerLeftX, box.upperRightX)
+                val bottom = min(ya, yb).coerceIn(box.lowerLeftY, box.upperRightY)
+                val top = max(ya, yb).coerceIn(box.lowerLeftY, box.upperRightY)
+
+                if (right - left < MIN_CROP_PT || top - bottom < MIN_CROP_PT) {
+                    throw PdfToolException("The crop area is too small. Drag the handles further apart.")
+                }
+                page.cropBox = PDRectangle(left, bottom, right - left, top - bottom)
             }
         }
     }

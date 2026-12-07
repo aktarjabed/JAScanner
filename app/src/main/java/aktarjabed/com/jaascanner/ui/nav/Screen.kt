@@ -15,6 +15,7 @@ enum class ToolKind(val title: String, val description: String) {
     Protect("Add password", "Lock a PDF with a password"),
     Unlock("Remove password", "Save an unlocked copy (you must know the password)"),
     Watermark("Watermark", "Stamp text diagonally across every page"),
+    PageNumbers("Page numbers", "Add page numbers, headers, footers or Bates numbers"),
     ExportImages("PDF to images", "Share or save pages as JPEG pictures"),
 }
 
@@ -36,6 +37,8 @@ sealed interface Screen {
     }
 
     data class Viewer(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
+
+    data class Outline(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
 
     data class Editor(val documentId: Long, override val id: Long = ScreenIds.next()) : Screen
 

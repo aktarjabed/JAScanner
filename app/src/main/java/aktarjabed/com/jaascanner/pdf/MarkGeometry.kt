@@ -65,6 +65,12 @@ object MarkGeometry {
             max(mark.u0, mark.u1),
             max(mark.v0, mark.v1),
         )
+        is RedactMark -> MarkBox(
+            min(mark.u0, mark.u1),
+            min(mark.v0, mark.v1),
+            max(mark.u0, mark.u1),
+            max(mark.v0, mark.v1),
+        )
         is StampMark -> {
             val halfU = mark.widthFraction / 2f
             val bitmapAspect = if (mark.bitmap.height > 0 && mark.bitmap.width > 0) {
@@ -123,6 +129,7 @@ object MarkGeometry {
             u1 = mark.u1 + du,
             v1 = mark.v1 + dv,
         )
+        is RedactMark -> RedactMark(mark.u0 + du, mark.v0 + dv, mark.u1 + du, mark.v1 + dv)
         is StampMark -> StampMark(
             bitmap = mark.bitmap,
             centerU = mark.centerU + du,
@@ -149,13 +156,16 @@ object MarkGeometry {
      */
     fun resized(mark: Mark, aspect: Float, box: MarkBox, u: Float, v: Float): Mark {
         if (!canResize(mark)) return mark
-        if (mark is FillRectMark) {
+        if (mark is FillRectMark || mark is RedactMark) {
             val minV = MIN_FILL_SIZE / aspect
             val lowerU = (box.u0 + MIN_FILL_SIZE).coerceAtMost(1f)
             val lowerV = (box.v0 + minV).coerceAtMost(1f)
             val u1 = u.coerceIn(lowerU, 1f)
             val v1 = v.coerceIn(lowerV, 1f)
-            return mark.copy(u0 = box.u0, v0 = box.v0, u1 = u1, v1 = v1)
+            return when (mark) {
+                is FillRectMark -> mark.copy(u0 = box.u0, v0 = box.v0, u1 = u1, v1 = v1)
+                is RedactMark -> RedactMark(box.u0, box.v0, u1, v1)
+            }
         }
 
         val anchorU = box.u0
@@ -188,6 +198,12 @@ object MarkGeometry {
             v0 = anchorV + (mark.v0 - anchorV) * factor,
             u1 = anchorU + (mark.u1 - anchorU) * factor,
             v1 = anchorV + (mark.v1 - anchorV) * factor,
+        )
+        is RedactMark -> RedactMark(
+            anchorU + (mark.u0 - anchorU) * factor,
+            anchorV + (mark.v0 - anchorV) * factor,
+            anchorU + (mark.u1 - anchorU) * factor,
+            anchorV + (mark.v1 - anchorV) * factor,
         )
         is StampMark -> StampMark(
             bitmap = mark.bitmap,

@@ -9,6 +9,7 @@ import aktarjabed.com.jaascanner.AppContainer
 import aktarjabed.com.jaascanner.core.optionalAfterSave
 import aktarjabed.com.jaascanner.core.withPendingOutput
 import aktarjabed.com.jaascanner.core.ColorSampling
+import aktarjabed.com.jaascanner.core.CropRect
 import aktarjabed.com.jaascanner.core.DetectedColors
 import aktarjabed.com.jaascanner.core.FontGuess
 import aktarjabed.com.jaascanner.core.FontGuessing
@@ -18,15 +19,18 @@ import aktarjabed.com.jaascanner.pdf.ImageDecoding
 import aktarjabed.com.jaascanner.pdf.Mark
 import aktarjabed.com.jaascanner.pdf.MarkBox
 import aktarjabed.com.jaascanner.pdf.MarkGeometry
+import aktarjabed.com.jaascanner.pdf.MarkStyle
 import aktarjabed.com.jaascanner.pdf.NoteMark
 import aktarjabed.com.jaascanner.pdf.PdfEditor
 import aktarjabed.com.jaascanner.pdf.PdfPageSource
 import aktarjabed.com.jaascanner.pdf.PdfTextReplace
 import aktarjabed.com.jaascanner.pdf.PdfTextRuns
+import aktarjabed.com.jaascanner.pdf.PdfTools
 import aktarjabed.com.jaascanner.pdf.StampMark
 import aktarjabed.com.jaascanner.pdf.TextBitmaps
 import aktarjabed.com.jaascanner.pdf.TextEditMark
 import aktarjabed.com.jaascanner.pdf.TextFace
+import aktarjabed.com.jaascanner.pdf.TextSnap
 import aktarjabed.com.jaascanner.pdf.TextWord
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import aktarjabed.com.jaascanner.pdf.toUserMessage
@@ -41,7 +45,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class EditorTool {
@@ -60,6 +66,10 @@ enum class EditorTool {
     Image,
     EditText,
     Note,
+    TextHighlight,
+    TextUnderline,
+    TextStrikeout,
+    Redact,
 }
 
 /** A word the user tapped in Edit text mode, with what was detected about it. */
@@ -103,6 +113,7 @@ data class EditorUiState(
     val pending: PendingEdit? = null,
     val pendingNote: PendingNote? = null,
     val saving: Boolean = false,
+    val cropping: Boolean = false,
 )
 
 class EditorViewModel(
@@ -146,6 +157,9 @@ class EditorViewModel(
     private var dragStartV = 0f
     private var dragResize = false
 
+    /** Report a failed settings write once, not on every colour tap. */
+    private var memoryErrorReported = false
+
     private fun persist() {
         val current = mutableState.value
         val memory = EditorMemory(
@@ -156,7 +170,20 @@ class EditorViewModel(
             textFace = current.textFace.name,
             recentTexts = current.recentTexts,
         )
-        container.appScope.launch { container.settings.saveEditorMemory(memory) }
+        container.appScope.launch {
+            try {
+                container.settings.saveEditorMemory(memory)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!memoryErrorReported) {
+                    memoryErrorReported = true
+                    container.messenger.post(
+                        "Your editor settings could not be saved. The marks on this page are not affected.",
+                    )
+                }
+            }
+        }
     }
 
     private fun rememberText(text: String) {
@@ -193,6 +220,31 @@ class EditorViewModel(
     fun setTextScale(scale: Float) {
         mutableState.update { it.copy(textScale = scale) }
         persist()
+    }
+
+    /** Repaints the selected mark; marks with no colour of their own are left alone. */
+    fun recolourSelected(color: Int) {
+        endDrag()
+        val selected = mutableState.value.selected ?: return
+        if (!MarkStyle.supportsColor(selected.mark)) return
+        val index = mutableState.value.marks.indexOfFirst { it === selected }
+        if (index < 0) return
+        replaceMark(index, MarkStyle.recolour(selected.mark, color))
+    }
+
+    /** Removes every mark on one page. Used by the deliberate "Clear page" action. */
+    fun clearPage(page: Int) {
+        endDrag()
+        mutableState.update { current ->
+            if (current.marks.none { it.page == page }) {
+                current
+            } else {
+                current.copy(
+                    marks = current.marks.filterNot { it.page == page },
+                    selected = null,
+                )
+            }
+        }
     }
 
     fun setText(text: String) = mutableState.update { it.copy(text = text) }
@@ -379,6 +431,10 @@ class EditorViewModel(
                 pickWord(page, u, v)
                 return
             }
+            EditorTool.TextHighlight, EditorTool.TextUnderline, EditorTool.TextStrikeout -> {
+                pickWordForSnap(page, u, v, current.tool)
+                return
+            }
             EditorTool.Note -> {
                 mutableState.update { it.copy(pendingNote = PendingNote(page, u, v)) }
                 return
@@ -420,6 +476,47 @@ class EditorViewModel(
                     pending = PendingEdit(picked, FontGuessing.guess(picked.fontName), colors.textArgb, colors.backgroundArgb),
                 )
             }
+        }
+    }
+
+    /**
+     * Taps with a text-snap tool find the real word under the finger and build a mark that follows
+     * its box exactly, rather than the finger's rough rectangle.
+     */
+    private fun pickWordForSnap(page: Int, u: Float, v: Float, tool: EditorTool) {
+        val current = mutableState.value
+        val document = current.document ?: return
+        val aspect = current.source?.heightOverWidth(page) ?: 1f
+        val highlight = current.highlightColor
+        val ink = current.penColor
+        viewModelScope.launch {
+            val word = withContext(Dispatchers.IO) {
+                try {
+                    val words = wordCache.computeIfAbsent(page) {
+                        PDDocument.load(container.documents.fileOf(document)).use { pdf ->
+                            PdfTextRuns.analyse(pdf, page).words
+                        }
+                    }
+                    PdfTextRuns.wordAt(words, u, v)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    null
+                }
+            }
+            if (word == null) {
+                container.messenger.post(
+                    "No real text there. Scanned pages need Text recognition before their words can be marked.",
+                )
+                return@launch
+            }
+            val mark: Mark = when (tool) {
+                EditorTool.TextHighlight -> TextSnap.highlight(word, highlight)
+                EditorTool.TextUnderline -> TextSnap.underline(word, ink, aspect)
+                EditorTool.TextStrikeout -> TextSnap.strikeout(word, ink, aspect)
+                else -> return@launch
+            }
+            addMark(word.page, mark)
         }
     }
 
@@ -497,8 +594,78 @@ class EditorViewModel(
                 pending.word.page,
                 TextEditMark(pending.word, clean, pending.textArgb, pending.backgroundArgb, face),
             )
+            // The cached word boxes describe the text as it was before this edit; a second tap
+            // on the same page must not offer the old word again.
+            wordCache.remove(pending.word.page)
             rememberText(clean)
             container.messenger.post(message)
+        }
+    }
+
+    /**
+     * Applies a visual crop to one page in the document being edited. The crop box is written
+     * immediately into the same library file; the page source is then reopened so the preview
+     * matches what will be saved. Marks are intentionally left alone, so undo/redo is unchanged.
+     */
+    fun applyCrop(page: Int, rect: CropRect) {
+        val current = mutableState.value
+        val document = current.document ?: return
+        val source = current.source ?: return
+        if (current.cropping || current.saving) return
+        if (page !in 0 until source.pageCount) return
+        val clean = rect.clamp()
+        if (!clean.isUsable()) {
+            container.messenger.post("The crop area is too small. Drag the handles further apart.")
+            return
+        }
+        mutableState.update { it.copy(cropping = true) }
+        container.appScope.launch(Dispatchers.Main.immediate) {
+            container.contentMutex.withLock {
+                val target = container.documents.newOutputFile()
+                try {
+                    PdfTools.cropPages(container.documents.fileOf(document), listOf(page), clean, target)
+                    val updated = container.documents.replaceContent(document, target)
+                    if (updated == null) {
+                        container.messenger.post("The crop could not be saved. This page is unchanged.")
+                        return@withLock
+                    }
+                    // Reopen only while this editor still exists; the crop itself is already committed.
+                    viewModelScope.launch {
+                        try {
+                            val fresh = PdfPageSource.open(container.documents.fileOf(updated))
+                            if (fresh == null) {
+                                container.messenger.post("Cropped, but the page could not be reopened. Reopen the document.")
+                                return@launch
+                            }
+                            val previous = mutableState.value.source
+                            mutableState.update {
+                                it.copy(
+                                    document = updated,
+                                    source = fresh,
+                                    selected = null,
+                                    pending = null,
+                                    pendingNote = null,
+                                )
+                            }
+                            wordCache.remove(page)
+                            previous?.release()
+                            container.messenger.post("Cropped page ${page + 1}.")
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            container.messenger.post("Cropped. Reopen the document to see the change.")
+                        }
+                    }.join()
+                } catch (error: CancellationException) {
+                    target.delete()
+                    throw error
+                } catch (error: Throwable) {
+                    target.delete()
+                    container.messenger.post(error.toUserMessage())
+                } finally {
+                    if (viewModelScope.isActive) mutableState.update { it.copy(cropping = false) }
+                }
+            }
         }
     }
 

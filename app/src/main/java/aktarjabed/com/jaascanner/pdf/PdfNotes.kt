@@ -8,6 +8,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationMarkup
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationTextMarkup
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,19 +92,62 @@ object PdfNotes {
         page.annotations = list
     }
 
+    /**
+     * Adds a real PDF highlight markup annotation over [lines] (displayed coordinates, 0..1)
+     * and optionally attaches [comment] so any reader shows both the highlight and the comment.
+     */
+    fun addTextHighlightTo(
+        document: PDDocument,
+        pageIndex: Int,
+        lines: List<MarkBox>,
+        comment: String = "",
+        author: String = "JAScanner",
+    ) {
+        require(pageIndex in 0 until document.numberOfPages) { "No such page" }
+        val usable = lines.filter { it.u1 > it.u0 && it.v1 > it.v0 }
+        if (usable.isEmpty()) return
+        val page = document.getPage(pageIndex)
+        val crop = page.cropBox
+        val box = PageBox(crop.lowerLeftX, crop.lowerLeftY, crop.width, crop.height)
+        val rotation = page.rotation
+        val quadsList = usable.map { TextSelection.quadPoints(box, rotation, it) }
+        val allQuads = FloatArray(quadsList.size * 8)
+        quadsList.forEachIndexed { index, quad -> quad.copyInto(allQuads, index * 8) }
+        val bounds = TextSelection.boundingRect(quadsList) ?: return
+        val markup = PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT)
+        markup.quadPoints = allQuads
+        markup.rectangle = PDRectangle(bounds[0], bounds[1], bounds[2], bounds[3])
+        markup.color = PDColor(floatArrayOf(1f, 0.92f, 0.23f), PDDeviceRGB.INSTANCE)
+        markup.constantOpacity = 0.45f
+        val clean = comment.trim().take(MAX_TEXT)
+        if (clean.isNotEmpty()) {
+            markup.contents = clean
+            markup.titlePopup = author
+        }
+        markup.isPrinted = true
+        markup.constructAppearances(document)
+        val list = page.annotations
+        list.add(markup)
+        page.annotations = list
+    }
+
+    /** Writes a highlight markup (and optional [comment]) into a copy of [source] at [target]. */
+    suspend fun addTextHighlight(
+        source: File,
+        target: File,
+        pageIndex: Int,
+        lines: List<MarkBox>,
+        comment: String = "",
+        author: String = "JAScanner",
+    ) {
+        edit(source, target) { document ->
+            addTextHighlightTo(document, pageIndex, lines, comment, author)
+        }
+    }
+
     /** Removes the annotation at [index] of [page] (zero-based), as listed by [read]. */
     suspend fun remove(source: File, target: File, page: Int, index: Int) {
-        withContext(Dispatchers.IO) {
-            try {
-                PDDocument.load(source).use { document ->
-                    removeAt(document, page, index)
-                    document.save(target)
-                }
-            } catch (error: Throwable) {
-                target.delete()
-                throw error
-            }
-        }
+        edit(source, target) { document -> removeAt(document, page, index) }
     }
 
     /**
@@ -112,15 +156,21 @@ object PdfNotes {
      * comment after the first one shifted the indices.
      */
     suspend fun remove(source: File, target: File, note: NoteInfo) {
+        edit(source, target) { document ->
+            val current = read(document)
+            val match = current.firstOrNull {
+                it.page == note.page && it.kind == note.kind &&
+                    it.text == note.text && it.author == note.author
+            } ?: throw PdfToolException("That comment no longer exists.")
+            removeAt(document, match.page, match.index)
+        }
+    }
+
+    private suspend fun edit(source: File, target: File, block: (PDDocument) -> Unit) {
         withContext(Dispatchers.IO) {
             try {
                 PDDocument.load(source).use { document ->
-                    val current = read(document)
-                    val match = current.firstOrNull {
-                        it.page == note.page && it.kind == note.kind &&
-                            it.text == note.text && it.author == note.author
-                    } ?: throw PdfToolException("That comment no longer exists.")
-                    removeAt(document, match.page, match.index)
+                    block(document)
                     document.save(target)
                 }
             } catch (error: Throwable) {

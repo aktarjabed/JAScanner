@@ -46,6 +46,18 @@ data class FillRectMark(
     val alpha: Float = 1f,
 ) : Mark
 
+/**
+ * An area that must be permanently removed, not merely covered: on save the whole page is
+ * rasterised and this rectangle is painted black, so no selectable or copyable text survives
+ * underneath. See [PdfRedact].
+ */
+class RedactMark(
+    val u0: Float,
+    val v0: Float,
+    val u1: Float,
+    val v1: Float,
+) : Mark
+
 /** An image (signature, text or watermark) placed on the page. */
 class StampMark(
     val bitmap: Bitmap,
@@ -101,8 +113,18 @@ object PdfEditor {
                     var skipped = 0
                     for ((pageIndex, allMarks) in marksByPage) {
                         if (allMarks.isEmpty() || pageIndex !in 0 until document.numberOfPages) continue
-                        // Text edits first: those the original font can draw change the page's own text.
+                        // Redaction comes first and rewrites the page as a picture, so no text under
+                        // the boxes can be selected, copied or extracted afterwards.
+                        val redactions = allMarks.filterIsInstance<RedactMark>()
+                        if (redactions.isNotEmpty()) PdfRedact.rasterisePage(document, pageIndex, redactions)
+                        // Text edits next: those the original font can draw change the page's own text.
                         val marks = allMarks.filter { mark ->
+                            if (mark is RedactMark) return@filter false
+                            if (mark is TextEditMark && redactions.isNotEmpty()) {
+                                // The page is a picture now; editing its text in place is impossible.
+                                skipped++
+                                return@filter false
+                            }
                             if (mark !is TextEditMark || mark.face != null || mark.layoutChanged) return@filter true
                             val done = runCatching {
                                 PdfTextReplace.replaceInPlace(document, mark.word, mark.newText) == PdfTextReplace.Outcome.Done
@@ -114,7 +136,7 @@ object PdfEditor {
                         val page = document.getPage(pageIndex)
                         val box = boxOf(page)
                         val rotation = page.rotation
-                        val drawable = marks.filter { it !is NoteMark }
+                        val drawable = marks.filter { it !is NoteMark && it !is RedactMark }
                         if (drawable.isNotEmpty()) {
                             PDPageContentStream(
                                 document,
@@ -134,7 +156,7 @@ object PdfEditor {
                                             }.getOrDefault(false)
                                             if (drawn) overlaid++ else skipped++
                                         }
-                                        is NoteMark -> Unit
+                                        is NoteMark, is RedactMark -> Unit
                                     }
                                 }
                             }

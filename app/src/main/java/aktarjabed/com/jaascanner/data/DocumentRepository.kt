@@ -22,6 +22,8 @@ import aktarjabed.com.jaascanner.data.db.DocumentSummary
 import aktarjabed.com.jaascanner.data.db.FolderDao
 import aktarjabed.com.jaascanner.data.db.FolderEntity
 import aktarjabed.com.jaascanner.pdf.PdfPageRenderer
+import aktarjabed.com.jaascanner.pdf.PdfPasswords
+import aktarjabed.com.jaascanner.pdf.PdfToolException
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -77,13 +79,25 @@ class DocumentRepository(
         return documentDao.idsMatchingText(escaped)
     }
 
-    /** Copies a PDF chosen in the in-app picker under the normal per-file limit. */
-    suspend fun importFromUri(uri: Uri, name: String?, source: String, folderId: Long? = null): DocumentEntity? =
-        importPdf(uri, name, source, folderId, batch = null)
+    /**
+     * Copies a PDF chosen in the in-app picker under the normal per-file limit. [password] is
+     * only used when the picked file is encrypted; the provider's bytes are never modified.
+     */
+    suspend fun importFromUri(
+        uri: Uri,
+        name: String?,
+        source: String,
+        folderId: Long? = null,
+        password: String? = null,
+    ): DocumentEntity? = importPdf(uri, name, source, folderId, batch = null, password = password)
 
     /** Outside shares also spend one drain's aggregate byte budget. */
-    internal suspend fun importExternalPdf(uri: Uri, batch: PdfImportBudget): DocumentEntity? =
-        importPdf(uri, null, DocumentEntity.SOURCE_IMPORT, folderId = null, batch = batch)
+    internal suspend fun importExternalPdf(
+        uri: Uri,
+        batch: PdfImportBudget,
+        password: String? = null,
+    ): DocumentEntity? =
+        importPdf(uri, null, DocumentEntity.SOURCE_IMPORT, folderId = null, batch = batch, password = password)
 
     private suspend fun importPdf(
         uri: Uri,
@@ -91,6 +105,7 @@ class DocumentRepository(
         source: String,
         folderId: Long?,
         batch: PdfImportBudget?,
+        password: String?,
     ): DocumentEntity? = withContext(Dispatchers.IO) {
         try {
             withPendingOutput(newOutputFile()) {
@@ -103,6 +118,16 @@ class DocumentRepository(
                 }
                 if (total == 0L || !looksLikePdf(file)) return@withPendingOutput null
                 val displayName = name ?: queryDisplayName(uri) ?: Formatters.defaultScanName(System.currentTimeMillis())
+                if (PdfPasswords.isEncrypted(file)) {
+                    if (PdfPasswords.requiresPassword(file)) {
+                        if (password == null) throw PasswordRequiredException()
+                        decryptImported(file, password)
+                    } else {
+                        // Permissions-only PDFs open without a password, but stripping the
+                        // encryption now means the viewer never depends on that behaviour.
+                        decryptImported(file, null)
+                    }
+                }
                 commit { registerOutput(file, Formatters.stripPdfExtension(displayName), source, folderId) }
             }
         } catch (error: PdfImportFileLimit) {
@@ -111,10 +136,37 @@ class DocumentRepository(
             throw error
         } catch (error: PdfImportBatchLimit) {
             throw error
+        } catch (error: PasswordRequiredException) {
+            throw error
+        } catch (error: PdfToolException) {
+            // A wrong password needs its own message instead of "not a readable PDF".
+            throw error
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /** The PDF is encrypted and the caller did not supply a password. */
+    class PasswordRequiredException : Exception("This PDF is password-protected.")
+
+    /**
+     * Replaces the temporary encrypted [file] with a decrypted copy. The single pending-output
+     * path is kept, so a failure deletes only the import copy and never the provider's file.
+     */
+    private suspend fun decryptImported(file: File, password: String?) {
+        val decrypted = newOutputFile()
+        try {
+            if (password == null) PdfPasswords.removeEncryption(file, decrypted)
+            else PdfPasswords.unlock(file, password, decrypted)
+            // The encrypted attempt is finished with; removing it first avoids leaving an
+            // encrypted backup beside the readable copy if the install is interrupted.
+            file.delete()
+            FileReplacement.install(file, decrypted).commit()
+        } catch (error: Throwable) {
+            decrypted.delete()
+            throw error
         }
     }
 
@@ -150,6 +202,26 @@ class DocumentRepository(
         )
         draft.copy(id = documentDao.insert(draft))
     }
+
+    /**
+     * Creates a new, readable library copy of an encrypted [document]. The encrypted original
+     * file and row stay untouched, so a later mistyped password can never damage the library.
+     * A null [password] strips permissions-only encryption that already opens with an empty
+     * password, so the platform renderer never sees an encrypted file.
+     */
+    suspend fun unlockToLibrary(document: DocumentEntity, password: String?): DocumentEntity =
+        withContext(Dispatchers.IO) {
+            withPendingOutput(newOutputFile()) {
+                if (password == null) {
+                    PdfPasswords.removeEncryption(fileOf(document), file)
+                } else {
+                    PdfPasswords.unlock(fileOf(document), password, file)
+                }
+                commit {
+                    registerOutput(file, "${document.name} (unlocked)", document.source, document.folderId)
+                }
+            }
+        }
 
     /**
      * Installs a complete, validated replacement with a single atomic same-directory rename.

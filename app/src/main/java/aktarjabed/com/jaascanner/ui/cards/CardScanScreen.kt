@@ -170,7 +170,12 @@ fun CardScanScreen(app: AppViewModel, screenId: Long) {
                                         target = side.id
                                         try {
                                             galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        } catch (error: CancellationException) {
+                                            scanStarting = false
+                                            throw error
                                         } catch (error: Exception) {
+                                            // Some OEM pickers refuse to launch. Reset the guard so
+                                            // the user can retry instead of every button staying dead.
                                             scanStarting = false
                                             container.messenger.post("The gallery could not be opened.")
                                         }

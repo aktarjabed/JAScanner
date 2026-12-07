@@ -74,6 +74,7 @@ if ! java -cp "$COMPILER_CP" \
   "$R/main/java/aktarjabed/com/jaascanner/data/ShareFiles.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/Shapes.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/TextRunBuilder.kt" \
+  "$R/main/java/aktarjabed/com/jaascanner/pdf/TextSelection.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/pdf/MarkGeometry.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/ui/nav/Screen.kt" \
   "$R/main/java/aktarjabed/com/jaascanner/ui/nav/ScreenNavigation.kt" \

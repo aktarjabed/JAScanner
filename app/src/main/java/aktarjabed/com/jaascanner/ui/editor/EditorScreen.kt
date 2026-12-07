@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +69,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -74,8 +80,11 @@ import aktarjabed.com.jaascanner.pdf.FillRectMark
 import aktarjabed.com.jaascanner.pdf.Mark
 import aktarjabed.com.jaascanner.pdf.MarkBox
 import aktarjabed.com.jaascanner.pdf.MarkGeometry
+import aktarjabed.com.jaascanner.pdf.MarkStyle
 import aktarjabed.com.jaascanner.pdf.NoteMark
 import aktarjabed.com.jaascanner.pdf.NormPoint
+import aktarjabed.com.jaascanner.pdf.RedactGeometry
+import aktarjabed.com.jaascanner.pdf.RedactMark
 import aktarjabed.com.jaascanner.pdf.Shapes
 import aktarjabed.com.jaascanner.pdf.StampMark
 import aktarjabed.com.jaascanner.pdf.StrokeMark
@@ -85,6 +94,7 @@ import aktarjabed.com.jaascanner.core.FontKind
 import aktarjabed.com.jaascanner.ui.AppViewModel
 import aktarjabed.com.jaascanner.ui.components.ConfirmDialog
 import aktarjabed.com.jaascanner.ui.components.PageView
+import aktarjabed.com.jaascanner.ui.components.doubleTapToZoom
 import aktarjabed.com.jaascanner.ui.components.pinchToZoom
 import aktarjabed.com.jaascanner.ui.containerViewModel
 import kotlin.math.abs
@@ -105,8 +115,18 @@ private val DRAG_TOOLS = setOf(
     EditorTool.Ellipse,
     EditorTool.HighlightBox,
     EditorTool.WhiteOut,
+    EditorTool.Redact,
 )
-private val TAP_TOOLS = setOf(EditorTool.Signature, EditorTool.Text, EditorTool.Image, EditorTool.EditText, EditorTool.Note)
+private val TAP_TOOLS = setOf(
+    EditorTool.Signature,
+    EditorTool.Text,
+    EditorTool.Image,
+    EditorTool.EditText,
+    EditorTool.Note,
+    EditorTool.TextHighlight,
+    EditorTool.TextUnderline,
+    EditorTool.TextStrikeout,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,8 +136,24 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
     val state by vm.state.collectAsStateWithLifecycle()
     val source = state.source
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    val horizontal = rememberScrollState()
+    val pageList = rememberLazyListState()
+    // Scroll offset to apply after the page has been re-measured at the new zoom. Set by pinch and
+    // double-tap so the point under the fingers stays put instead of the page growing to the right.
+    var pendingScroll by remember { mutableStateOf<Int?>(null) }
     var signatureDialog by remember { mutableStateOf(false) }
     var discardDialog by remember { mutableStateOf(false) }
+    var clearPageDialog by remember { mutableStateOf(false) }
+    var cropPage by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pendingScroll) {
+        val target = pendingScroll ?: return@LaunchedEffect
+        // Two frames: one for the new zoom to be composed, one for the page to be measured at
+        // that width. Only then is ScrollState.maxValue the value the target belongs to.
+        withFrameNanos { }
+        withFrameNanos { }
+        horizontal.scrollTo(target.coerceIn(0, horizontal.maxValue))
+        pendingScroll = null
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.setImageFromUri(context, uri)
@@ -144,8 +180,16 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                     TextButton(onClick = vm::undo, enabled = state.marks.isNotEmpty()) { Text("Undo") }
                     TextButton(onClick = vm::redo, enabled = state.undone.isNotEmpty()) { Text("Redo") }
                     TextButton(
+                        onClick = {
+                            source?.let { current ->
+                                cropPage = pageList.firstVisibleItemIndex.coerceIn(0, current.pageCount - 1)
+                            }
+                        },
+                        enabled = source != null && !state.saving && !state.cropping,
+                    ) { Text("Crop") }
+                    TextButton(
                         onClick = { vm.save(app.navigation.onSaved(screenId)) },
-                        enabled = state.marks.isNotEmpty() && !state.saving,
+                        enabled = state.marks.isNotEmpty() && !state.saving && !state.cropping,
                     ) { Text("Save") }
                 },
             )
@@ -176,6 +220,8 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                 onFace = vm::setTextFace,
                 onDeleteSelected = vm::deleteSelected,
                 onClearSelection = vm::clearSelection,
+                onRecolour = vm::recolourSelected,
+                onClearPage = { clearPageDialog = true },
             )
             Box(Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
                 when {
@@ -184,41 +230,65 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
                         "This PDF cannot be edited. It may be password-protected or damaged.",
                         modifier = Modifier.align(Alignment.Center).padding(32.dp),
                     )
-                    else -> BoxWithConstraints(
-                        Modifier.fillMaxSize().pinchToZoom { factor -> zoom = (zoom * factor).coerceIn(MIN_ZOOM, MAX_ZOOM) },
-                    ) {
-                        val pageWidth = maxWidth * zoom
-                        Box(Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())) {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxHeight().width(pageWidth),
-                                contentPadding = PaddingValues(vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(count = source.pageCount, key = { it }) { index ->
-                                    val pageMarks = state.marks.filter { it.page == index }.map { it.mark }
-                                    val aspect = source.heightOverWidth(index)
-                                    val selected = state.selected?.takeIf { it.page == index }?.mark
-                                    PageView(source = source, index = index, width = pageWidth, night = false) {
-                                        PageOverlay(
-                                            tool = state.tool,
-                                            marks = pageMarks,
-                                            selected = selected,
-                                            penColor = state.penColor,
-                                            highlightColor = state.highlightColor,
-                                            penWidth = state.penWidth,
-                                            aspect = aspect,
-                                            onMark = { vm.addMark(index, it) },
-                                            onTap = { u, v -> vm.placeStamp(index, u, v) },
-                                            onSelect = { u, v -> vm.selectAt(index, u, v, aspect) },
-                                            onSelectStart = { u, v -> vm.startDrag(index, u, v, aspect) },
-                                            onSelectDrag = { u, v -> vm.dragTo(u, v, aspect) },
-                                            onSelectEnd = vm::endDrag,
-                                        )
+                    else -> {
+                        val doubleTap = if (state.tool == EditorTool.Hand) {
+                            Modifier.doubleTapToZoom { point ->
+                                val old = zoom
+                                val next = if (old > 1.01f) MIN_ZOOM else 2f.coerceAtMost(MAX_ZOOM)
+                                pendingScroll = ((horizontal.value + point.x) * (next / old) - point.x).roundToInt()
+                                zoom = next
+                            }
+                        } else {
+                            Modifier
+                        }
+                        BoxWithConstraints(
+                            Modifier
+                                .fillMaxSize()
+                                .pinchToZoom { factor, centroid ->
+                                    val old = zoom
+                                    val next = (old * factor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                    if (next != old) {
+                                        pendingScroll =
+                                            ((horizontal.value + centroid.x) * (next / old) - centroid.x).roundToInt()
+                                        zoom = next
+                                    }
+                                }
+                                .then(doubleTap),
+                        ) {
+                            val pageWidth = maxWidth * zoom
+                            Box(Modifier.fillMaxHeight().horizontalScroll(horizontal)) {
+                                LazyColumn(
+                                    state = pageList,
+                                    modifier = Modifier.fillMaxHeight().width(pageWidth),
+                                    contentPadding = PaddingValues(vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(count = source.pageCount, key = { it }) { index ->
+                                        val pageMarks = state.marks.filter { it.page == index }.map { it.mark }
+                                        val aspect = source.heightOverWidth(index)
+                                        val selected = state.selected?.takeIf { it.page == index }?.mark
+                                        PageView(source = source, index = index, width = pageWidth, night = false) {
+                                            PageOverlay(
+                                                tool = state.tool,
+                                                marks = pageMarks,
+                                                selected = selected,
+                                                penColor = state.penColor,
+                                                highlightColor = state.highlightColor,
+                                                penWidth = state.penWidth,
+                                                aspect = aspect,
+                                                onMark = { vm.addMark(index, it) },
+                                                onTap = { u, v -> vm.placeStamp(index, u, v) },
+                                                onSelect = { u, v -> vm.selectAt(index, u, v, aspect) },
+                                                onSelectStart = { u, v -> vm.startDrag(index, u, v, aspect) },
+                                                onSelectDrag = { u, v -> vm.dragTo(u, v, aspect) },
+                                                onSelectEnd = vm::endDrag,
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            if (state.saving || state.cropping) CircularProgressIndicator(Modifier.align(Alignment.Center))
                         }
-                        if (state.saving) CircularProgressIndicator(Modifier.align(Alignment.Center))
                     }
                 }
             }
@@ -256,12 +326,37 @@ fun EditorScreen(app: AppViewModel, documentId: Long, screenId: Long) {
             onDismiss = { discardDialog = false },
         )
     }
+    if (clearPageDialog) {
+        ClearPageDialog(
+            pageCount = source?.pageCount ?: 0,
+            onClear = { page ->
+                vm.clearPage(page)
+                clearPageDialog = false
+            },
+            onDismiss = { clearPageDialog = false },
+        )
+    }
+    val cropIndex = cropPage
+    if (cropIndex != null && source != null && cropIndex in 0 until source.pageCount) {
+        CropScreen(
+            source = source,
+            page = cropIndex,
+            onCancel = { cropPage = null },
+            onApply = { rect ->
+                cropPage = null
+                vm.applyCrop(cropIndex, rect)
+            },
+        )
+    }
 }
 
 private val TOOL_LABELS = listOf(
     EditorTool.Hand to "Scroll",
     EditorTool.Select to "Select",
     EditorTool.EditText to "Edit text",
+    EditorTool.TextHighlight to "Text highlight",
+    EditorTool.TextUnderline to "Underline",
+    EditorTool.TextStrikeout to "Strikeout",
     EditorTool.Pen to "Pen",
     EditorTool.Highlighter to "Highlight",
     EditorTool.HighlightBox to "Box highlight",
@@ -270,6 +365,7 @@ private val TOOL_LABELS = listOf(
     EditorTool.Rectangle to "Rectangle",
     EditorTool.Ellipse to "Ellipse",
     EditorTool.WhiteOut to "White-out",
+    EditorTool.Redact to "Redact",
     EditorTool.Text to "Text",
     EditorTool.Note to "Note",
     EditorTool.Signature to "Sign",
@@ -291,6 +387,8 @@ private fun ToolBar(
     onFace: (TextFace) -> Unit,
     onDeleteSelected: () -> Unit,
     onClearSelection: () -> Unit,
+    onRecolour: (Int) -> Unit,
+    onClearPage: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
@@ -308,6 +406,25 @@ private fun ToolBar(
                 if (state.tool != EditorTool.Pen) Hint("Drag on the page to draw it.")
             }
             EditorTool.Highlighter -> ColorRow(HIGHLIGHT_COLORS, state.highlightColor, onHighlightColor)
+            EditorTool.TextHighlight -> Column {
+                ColorRow(HIGHLIGHT_COLORS, state.highlightColor, onHighlightColor)
+                Hint("Tap a word to highlight exactly that word. Works only on real text, not on a plain scan.")
+            }
+            EditorTool.TextUnderline, EditorTool.TextStrikeout -> Column {
+                ColorRow(PEN_COLORS, state.penColor, onPenColor)
+                Hint(
+                    if (state.tool == EditorTool.TextUnderline) {
+                        "Tap a word to underline it, following its real text box."
+                    } else {
+                        "Tap a word to strike it out, following its real text box."
+                    },
+                )
+            }
+            EditorTool.Redact -> Hint(
+                "Drag a box over anything private. On save the whole page becomes a picture with that box " +
+                    "painted black, so text underneath cannot be selected or copied. This is permanent and uses " +
+                    "more memory on very large pages.",
+            )
             EditorTool.HighlightBox -> Column {
                 ColorRow(HIGHLIGHT_COLORS, state.highlightColor, onHighlightColor)
                 Hint("Drag a box over the text to highlight.")
@@ -370,8 +487,12 @@ private fun ToolBar(
                     "Tap a mark to select it. Drag it to move, or drag the corner dot to resize. " +
                         "Use Scroll to move the page.",
                 )
+                val selectedMark = state.selected?.mark
+                if (selectedMark != null && MarkStyle.supportsColor(selectedMark)) {
+                    ColorRow(PEN_COLORS + HIGHLIGHT_COLORS, markColor(selectedMark) ?: PEN_COLORS[0], onRecolour)
+                }
                 Row(
-                    Modifier.padding(horizontal = 12.dp),
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextButton(onClick = onDeleteSelected, enabled = state.selected != null) {
@@ -380,6 +501,7 @@ private fun ToolBar(
                     if (state.selected != null) {
                         TextButton(onClick = onClearSelection) { Text("Deselect") }
                     }
+                    TextButton(onClick = onClearPage) { Text("Clear page...") }
                 }
             }
             EditorTool.Hand -> Hint("Pick a tool, then mark the page. Pinch to zoom. Your original file is never changed.")
@@ -427,7 +549,7 @@ private fun ColorRow(colors: List<Int>, selected: Int, onSelect: (Int) -> Unit) 
         Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        colors.forEach { argb ->
+        colors.forEachIndexed { index, argb ->
             Box(
                 Modifier
                     .size(32.dp)
@@ -438,10 +560,22 @@ private fun ColorRow(colors: List<Int>, selected: Int, onSelect: (Int) -> Unit) 
                         color = if (argb == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                         shape = CircleShape,
                     )
+                    .semantics {
+                        contentDescription = "Colour ${index + 1}"
+                        this.selected = argb == selected
+                    }
                     .clickable { onSelect(argb) },
             )
         }
     }
+}
+
+/** The colour currently shown for a mark, used to pre-select its swatch. */
+private fun markColor(mark: Mark): Int? = when (mark) {
+    is StrokeMark -> mark.colorArgb
+    is FillRectMark -> mark.colorArgb
+    is TextEditMark -> mark.textArgb
+    else -> null
 }
 
 /** The mark that a drag from [a] to [b] creates with a shape tool; null for tools that are not shapes. */
@@ -460,6 +594,7 @@ private fun shapeMark(
     EditorTool.Ellipse -> StrokeMark(Shapes.ellipse(a, b), penColor, penWidth)
     EditorTool.HighlightBox -> FillRectMark(a.u, a.v, b.u, b.v, highlightColor, HIGHLIGHT_ALPHA)
     EditorTool.WhiteOut -> FillRectMark(a.u, a.v, b.u, b.v, WHITE)
+    EditorTool.Redact -> RedactGeometry.of(a, b)
     else -> null
 }
 
@@ -662,6 +797,19 @@ private fun DrawScope.drawMark(mark: Mark) {
                 size = Size(abs(mark.u1 - mark.u0) * size.width, abs(mark.v1 - mark.v0) * size.height),
             )
         }
+        is RedactMark -> {
+            val left = min(mark.u0, mark.u1) * size.width
+            val top = min(mark.v0, mark.v1) * size.height
+            val width = abs(mark.u1 - mark.u0) * size.width
+            val height = abs(mark.v1 - mark.v0) * size.height
+            drawRect(Color.Black, topLeft = Offset(left, top), size = Size(width, height))
+            drawRect(
+                color = Color(0xFFD32F2F),
+                topLeft = Offset(left, top),
+                size = Size(width, height),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+        }
         is TextEditMark -> drawTextEditPreview(mark)
         is NoteMark -> drawNotePreview(mark)
         is StampMark -> {
@@ -793,6 +941,49 @@ private fun Swatch(argb: Int) {
 
 /** Typical page width in points, used only to show an approximate font size in the dialog. */
 private const val PAGE_WIDTH_PT = 595f
+
+@Composable
+private fun ClearPageDialog(pageCount: Int, onClear: (Int) -> Unit, onDismiss: () -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Clear one page") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Remove every mark from one page. The page itself is unchanged, and this cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it.filter(Char::isDigit).take(5)
+                        error = null
+                    },
+                    label = { Text("Page number${if (pageCount > 0) " (1-$pageCount)" else ""}") },
+                    singleLine = true,
+                    isError = error != null,
+                    supportingText = error?.let { message -> { Text(message) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val page = text.toIntOrNull()
+                    if (page == null || page < 1 || page > pageCount) {
+                        error = if (pageCount > 0) "Enter a page from 1 to $pageCount." else "This document has no pages."
+                    } else {
+                        onClear(page - 1)
+                    }
+                },
+            ) { Text("Clear page") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 
 @Composable
 private fun NoteDialog(key: Any, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {

@@ -15,8 +15,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 32
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.0.4-rc1"
+        versionCode = 7
+        versionName = "1.0.5"
     }
 
     buildTypes {
@@ -37,6 +37,17 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // Separate per-ABI APKs trim ~30 MB of unused native ML Kit OCR libraries per device, while
+    // keeping a universal APK for emulators or unknown devices.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     packaging {

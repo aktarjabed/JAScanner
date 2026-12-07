@@ -40,6 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import aktarjabed.com.jaascanner.container
@@ -190,7 +195,14 @@ private fun FieldRow(
             Text(field.name, style = MaterialTheme.typography.labelLarge)
             field.options.forEach { option ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { onChoice(option) },
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onChoice(option) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${field.name}: $option"
+                            selected = value == option
+                            role = Role.RadioButton
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = value == option, onClick = null)
