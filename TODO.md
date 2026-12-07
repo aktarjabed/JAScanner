@@ -54,6 +54,9 @@ Anything that needs a real phone is listed separately and stays unticked until i
       on open, import and outside shares, and writes a decrypted library copy without touching the
       original. Permissions-only PDFs (empty user password) are stripped silently.
 
+- [x] **Viewer text selection, copy & comment on selection** — `pdf/TextSelection.kt`, `PdfNotes.addTextHighlight()`, `ViewerViewModel` word caching & selection range, and `ViewerScreen` **Select** mode (`Copy`, `Highlight`, `Comment`, `Clear`).
+- [x] **ABI-split APK optimization** — `splits.abi` in `app/build.gradle.kts` (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`, `universal`).
+
 ## 2. Residual fixes (previously ticked but not done) — all done
 
 - [x] **Form save and load rethrow `CancellationException`** — `ui/form/FormViewModel.kt`.

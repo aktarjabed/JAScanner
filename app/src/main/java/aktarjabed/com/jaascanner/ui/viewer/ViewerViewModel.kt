@@ -7,14 +7,20 @@ import androidx.lifecycle.viewModelScope
 import aktarjabed.com.jaascanner.AppContainer
 import aktarjabed.com.jaascanner.data.db.DocumentEntity
 import aktarjabed.com.jaascanner.pdf.Bookmark
+import aktarjabed.com.jaascanner.pdf.MarkBox
 import aktarjabed.com.jaascanner.pdf.NoteInfo
 import aktarjabed.com.jaascanner.pdf.PdfBookmarks
 import aktarjabed.com.jaascanner.pdf.PdfNotes
 import aktarjabed.com.jaascanner.pdf.PdfPageSource
 import aktarjabed.com.jaascanner.pdf.PdfPasswords
+import aktarjabed.com.jaascanner.pdf.PdfTextRuns
+import aktarjabed.com.jaascanner.pdf.TextSelection
+import aktarjabed.com.jaascanner.pdf.TextWord
 import aktarjabed.com.jaascanner.pdf.toUserMessage
 import aktarjabed.com.jaascanner.pdf.PdfTextExtractor
+import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +57,11 @@ data class ViewerUiState(
     val notes: List<NoteInfo> = emptyList(),
     val panelLoading: Boolean = false,
     val panelBusy: Boolean = false,
+    val selectMode: Boolean = false,
+    val selectedPage: Int? = null,
+    val selectedRange: IntRange? = null,
+    val selectedText: String = "",
+    val selectedBoxes: List<MarkBox> = emptyList(),
 )
 
 class ViewerViewModel(
@@ -67,6 +78,9 @@ class ViewerViewModel(
     private var extraction: Deferred<List<String>>? = null
     private var searchJob: Job? = null
     private var panelJob: Job? = null
+    private val pageWords = ConcurrentHashMap<Int, List<TextWord>>()
+    private val wordJobs = ConcurrentHashMap<Int, Deferred<List<TextWord>>>()
+    private var selectionAnchor: Int? = null
 
     init {
         viewModelScope.launch {
@@ -99,8 +113,13 @@ class ViewerViewModel(
                 notes = emptyList(),
                 panelLoading = false,
                 panelBusy = false,
+                selectedPage = null,
+                selectedRange = null,
+                selectedText = "",
+                selectedBoxes = emptyList(),
             )
         }
+        clearWordCaches()
         val document = container.documents.get(documentId)
         if (document == null) {
             mutableState.update { it.copy(loading = false, unreadable = true) }
@@ -145,6 +164,7 @@ class ViewerViewModel(
                 extraction = null
                 searchJob?.cancel()
                 panelJob?.cancel()
+                clearWordCaches()
             }
             mutableState.update {
                 val fresh = it.copy(
@@ -164,6 +184,10 @@ class ViewerViewModel(
                     bookmarks = emptyList(),
                     notes = emptyList(),
                     panelLoading = false,
+                    selectedPage = null,
+                    selectedRange = null,
+                    selectedText = "",
+                    selectedBoxes = emptyList(),
                 )
             }
             published = true
@@ -337,6 +361,147 @@ class ViewerViewModel(
 
     fun removeNote(note: NoteInfo) =
         change("Comment removed.") { source, target -> PdfNotes.remove(source, target, note) }
+
+    fun toggleSelectMode() {
+        val next = !mutableState.value.selectMode
+        setSelectMode(next)
+    }
+
+    fun setSelectMode(enabled: Boolean) {
+        if (!enabled) clearTextSelection()
+        mutableState.update { it.copy(selectMode = enabled) }
+    }
+
+    fun clearTextSelection() {
+        selectionAnchor = null
+        mutableState.update {
+            it.copy(selectedPage = null, selectedRange = null, selectedText = "", selectedBoxes = emptyList())
+        }
+    }
+
+    fun preloadWords(page: Int) {
+        if (page < 0 || pageWords.containsKey(page)) return
+        viewModelScope.launch { ensureWords(page) }
+    }
+
+    fun cachedWordIndexAt(page: Int, u: Float, v: Float, tolerance: Float = 0.02f): Int? {
+        val words = pageWords[page] ?: return null
+        return TextSelection.wordIndexAt(words, u, v, tolerance)
+    }
+
+    fun startWordDrag(page: Int, u: Float, v: Float): Boolean {
+        val words = pageWords[page] ?: return false
+        val index = TextSelection.wordIndexAt(words, u, v) ?: return false
+        selectionAnchor = index
+        publishSelection(page, words, index..index)
+        return true
+    }
+
+    fun updateWordDrag(page: Int, u: Float, v: Float) {
+        val words = pageWords[page] ?: return
+        val anchor = selectionAnchor ?: return
+        if (mutableState.value.selectedPage != page) return
+        val target = TextSelection.wordIndexAt(words, u, v, tolerance = 0.045f) ?: return
+        val range = TextSelection.rangeBetween(words, anchor, target) ?: return
+        publishSelection(page, words, range)
+    }
+
+    fun tapSelectWord(page: Int, u: Float, v: Float) {
+        viewModelScope.launch {
+            val words = ensureWords(page)
+            if (words.isEmpty()) {
+                clearTextSelection()
+                container.messenger.post("No selectable text on this page. Use Text to run OCR.")
+                return@launch
+            }
+            val hit = TextSelection.wordIndexAt(words, u, v)
+            if (hit == null) {
+                clearTextSelection()
+                return@launch
+            }
+            val current = mutableState.value
+            val anchor = selectionAnchor
+            if (current.selectedPage == page && anchor != null) {
+                if (hit == anchor && current.selectedRange == hit..hit) {
+                    clearTextSelection()
+                } else {
+                    TextSelection.rangeBetween(words, anchor, hit)?.let { publishSelection(page, words, it) }
+                }
+            } else {
+                selectionAnchor = hit
+                publishSelection(page, words, hit..hit)
+            }
+        }
+    }
+
+    fun highlightSelection() {
+        val current = mutableState.value
+        val page = current.selectedPage ?: return
+        val boxes = current.selectedBoxes
+        if (boxes.isEmpty()) return
+        clearTextSelection()
+        change("Selection highlighted.") { source, target ->
+            PdfNotes.addTextHighlight(source, target, page, boxes)
+        }
+    }
+
+    fun commentOnSelection(comment: String) {
+        val clean = comment.trim()
+        if (clean.isEmpty()) return
+        val current = mutableState.value
+        val page = current.selectedPage ?: return
+        val boxes = current.selectedBoxes
+        if (boxes.isEmpty()) return
+        clearTextSelection()
+        change("Comment added.") { source, target ->
+            PdfNotes.addTextHighlight(source, target, page, boxes, comment = clean)
+        }
+    }
+
+    private fun publishSelection(page: Int, words: List<TextWord>, range: IntRange) {
+        val text = TextSelection.joinedText(words, range)
+        val boxes = TextSelection.lineBoxes(words, range)
+        mutableState.update {
+            it.copy(
+                selectMode = true,
+                selectedPage = page,
+                selectedRange = range,
+                selectedText = text,
+                selectedBoxes = boxes,
+            )
+        }
+    }
+
+    private suspend fun ensureWords(page: Int): List<TextWord> {
+        pageWords[page]?.let { return it }
+        val target = file() ?: return emptyList()
+        val deferred = wordJobs.computeIfAbsent(page) {
+            viewModelScope.async(Dispatchers.IO) {
+                try {
+                    PDDocument.load(target).use { pdf ->
+                        if (page !in 0 until pdf.numberOfPages) emptyList()
+                        else PdfTextRuns.analyse(pdf, page).words
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }
+        return try {
+            deferred.await().also { pageWords[page] = it }
+        } finally {
+            wordJobs.remove(page, deferred)
+        }
+    }
+
+    private fun clearWordCaches() {
+        selectionAnchor = null
+        pageWords.clear()
+        wordJobs.values.forEach { it.cancel() }
+        wordJobs.clear()
+    }
 
     /**
      * Small changes that live inside the PDF (bookmarks, comments) are written into the same

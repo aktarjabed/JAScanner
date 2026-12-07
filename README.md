@@ -28,7 +28,9 @@ JAScanner excludes its private library, OCR database, saved signatures and prefe
 - **Scan review:** captured pages are shown before saving, with rotate and filter, and the built-in camera adds torch, grid and front/back switching.
 - **Visual crop:** the editor draws the page with eight handles; drag them to choose the area and save a copy cropped to it.
 - **Password-protected PDFs:** opening, importing or sharing an encrypted PDF asks for its password, then writes a readable copy. The encrypted original is left untouched; permissions-only files are stripped silently.
-- This preview is **not yet run on a phone** and is debug-signed, so treat the camera, crop gestures and password dialog as unverified. Use sample files only.
+- **Viewer text selection & comments:** tap **Select** in the viewer to select, copy, highlight, or attach a comment directly to selected text (stored as a PDF Highlight markup annotation).
+- **Smaller device APKs:** enabled ABI splits (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) plus `universal`, cutting ~29–33 MB of unused multi-ABI OCR native libraries per device APK.
+- This preview is **not yet run on a phone** and is debug-signed, so treat the camera, crop gestures, text selection and password dialog as unverified. Use sample files only.
 
 **Changes in 1.0.4 RC1**
 
@@ -57,10 +59,10 @@ JAScanner excludes its private library, OCR database, saved signatures and prefe
 | Scan | Live edge detection, auto-crop, perspective fix, clean-up filters, multi-page capture up to 500 pages per scan (set in Settings), import from gallery (Google's on-device document scanner), saved as PDF. If Google's scanner is not installed or is out of date, **Scan with this phone's camera** (built-in CameraX fallback, up to 50 pages) takes over automatically. A review grid shows every captured page before saving, with rotate and filter; the built-in camera adds torch, grid and front/back switching |
 | ID cards | **ID card scan**: capture front, back and any number of further sides (up to 20), each from the camera or the gallery, straightened by the scanner; save all sides on one A4 page at real card width, or one page per side |
 | Library | Grid or list, folders and subfolders (a folder also shows its subfolders' documents), pin documents to the top, favourites, sort, multi-select, rename, delete, search by name **and by text inside scans**. Choose a default folder for new scans in Settings. |
-| Read | Fast PDF viewer, pinch-to-zoom and zoom buttons, night mode, go-to-page, find-in-document (text layer), icon bottom bar (Pages, Marks, Edit, Text, Read), share icon in the top bar, save a copy, print / save as PDF, open PDFs from other apps ("Open with JAScanner" and "Share to JAScanner"). **Contents** lists the PDF's own outline, and tapping a row jumps to that page |
+| Read | Fast PDF viewer, finger-anchored pinch-to-zoom and double-tap zoom, zoom buttons, night mode, go-to-page, find-in-document (text layer), **Select** mode to select/copy text, highlight it, or attach a comment to a text selection, icon bottom bar (Pages, Marks, Edit, Text, Read), share icon in the top bar, save a copy, print / save as PDF, open PDFs from other apps ("Open with JAScanner" and "Share to JAScanner"). **Contents** lists the PDF's own outline, and tapping a row jumps to that page |
 | Reading mode | Reflows a PDF's real text to fit the screen at a size you choose, with serif/plain and white/sepia/dark paper, and **read aloud** (on-device text-to-speech, pause/resume/stop, 0.8–1.5× speed, a Hindi voice for mostly-Devanagari text) |
 | Organise pages | A page-thumbnail grid with drag reorder, move-to-position, rotate, delete and duplicate, saved as a new copy. Jump straight to a page from the viewer |
-| Bookmarks and comments | Bookmarks and sticky-note comments stored **inside the PDF itself**, so any reader shows them — add, jump to, and remove from the viewer's Marks panel; comments can also be added as a drawing-tool mark in the editor |
+| Bookmarks and comments | Bookmarks, sticky-note comments, and highlighted text-selection comments stored **inside the PDF itself**, so any reader shows them — add, jump to, and remove from the viewer's Marks panel; comments can also be added directly from viewer text selection or as a drawing-tool mark in the editor |
 | Forms | Fill in text boxes, check boxes, radio buttons and single-choice drop-downs of PDF forms, optionally flatten, saved as a new copy |
 | Edit existing text | **Edit text** tool: tap a word on a real-text PDF; the app detects its font, size and colours. If the original font already has the new letters (a one-letter change nearly always does) the PDF's own text is changed, so it looks identical. Otherwise the word is covered and redrawn in a matching font, or in a handwriting-style font (Cursive, Casual) if you choose |
 | Edit and sign | Pen with three widths, freehand highlighter, box highlight, line, arrow, rectangle, ellipse, white-out box, sticky note, typed text (colour, size, typeface incl. Cursive and Casual handwriting styles, today's date, recently typed text one tap away), drawn signature (kept for reuse), your own pictures (logo, stamp, photo), **Select** to move, resize or delete a single mark after placing it, undo and redo, pinch-to-zoom, and **Crop** with eight drag handles. Saved as a **new copy**; the original is never changed |
@@ -85,8 +87,8 @@ JAScanner excludes its private library, OCR database, saved signatures and prefe
 
 1. Install an Android Studio version that supports AGP 9.4.0 and Android SDK Platform 37. The RC1 command-line build was verified with JDK 21.
 2. *File > Open* the `JAScanner` folder. Android Studio downloads Gradle 9.6.0 from `gradle/wrapper/gradle-wrapper.properties` and syncs; the Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) is included.
-3. From the repository root, run `./gradlew :app:testDebugUnitTest :app:assembleDebug`. The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-4. To install over USB on an Android 12L or newer device with debugging enabled, run `adb install -r app/build/outputs/apk/debug/app-debug.apk`. Android requires matching signing keys for an in-place update.
+3. From the repository root, run `./gradlew :app:testDebugUnitTest :app:assembleDebug`. ABI splits write per-ABI APKs (such as `app/build/outputs/apk/debug/app-arm64-v8a-debug.apk`) alongside `app-universal-debug.apk`.
+4. To install over USB on an Android 12L or newer device with debugging enabled, run `adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk` (matching your device ABI, or `app-universal-debug.apk`). Android requires matching signing keys for an in-place update.
 
 ### Free Termux build (no Android Studio)
 
@@ -107,11 +109,11 @@ To install the APK on the same phone, copy it to **Downloads** and open it with 
 
 | Check | Result for 1.0.5 |
 | --- | --- |
-| Gradle JVM tests | 225 passed, 0 failed, 0 skipped. |
+| Gradle JVM tests | 232 passed, 0 failed, 0 skipped. |
 | Android lint | 0 errors, 25 warnings in `lintDebug`. |
-| Android build | Debug APK built successfully (version 1.0.5, versionCode 7). |
-| APK checks | Android debug signature verified and 16 KiB ZIP alignment checked. |
-| PDF checks | JVM tests cover password rules, decrypt round-trips, outline parsing, scan-review state and crop geometry. Encrypted files and the new gestures were not opened or dragged on a device. |
+| Android build | Debug APKs built with ABI splits (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`, `universal`) for version 1.0.5, versionCode 7. |
+| APK checks | Android debug signature verified; ABI-split reduction (`73 MB` `arm64-v8a` vs `102 MB` `universal`) and manifest/ELF posture checked via REA. |
+| PDF checks | JVM tests cover password rules, decrypt round-trips, outline parsing, scan-review state, crop geometry, and viewer text selection + highlight/comment PDFBox markup annotations across page rotations. Encrypted files, text-selection gestures, and visual crop were not opened or dragged on a device. |
 | Physical phone | Pending for 1.0.5; no Android device is available here. |
 
 To reproduce the build checks from the repository root:
@@ -134,8 +136,8 @@ The [audit](AUDIT.md) records earlier PDF checks and reliability fixes. The [fix
 - The editor remembers colours, widths, typeface and recent text on this phone only; Settings has a button to forget it. Unsaved marks are not auto-saved.
 - Select picks up marks placed in the current editor session, not annotations or form fields already inside the PDF. Moving and resizing happen before Save; undo and redo still step through whole marks (add/remove), so a move or resize is not separately undoable.
 - Text recognition covers Latin and Devanagari scripts only.
-- White-out only covers content; the text underneath stays inside the file, so it is not secure redaction.
-- Pinch-to-zoom scales the page about its top-left, not about your fingers, and drawing needs one finger (two fingers zoom).
+- White-out only covers content; the text underneath stays inside the file, so it is not secure redaction. Use the **Redact** tool in the editor for permanent redaction (rasterizes the page and strips underlying text).
+- Two-finger pinch-to-zoom anchors on the finger midpoint, and double-tap toggles 1×/2× zoom in the viewer and Scroll mode; drawing needs one finger (two fingers zoom).
 - Form filling covers text boxes, check boxes, radio buttons and single-choice lists. Multi-select lists, push buttons and signature fields are shown but cannot be changed. Text in scripts other than Latin may not display in filled fields.
 - Reorder: the page-organiser grid supports drag and drop (with basic edge auto-scroll; "Move to" is faster for long jumps) and the old typed-order tool is still there for quick cases.
 - OCR can now embed an invisible, selectable text layer into the PDF ("Save a searchable PDF copy"), as well as just indexing the text for library search. It only adds the layer to pages that don't already have real text, and the line boxes are axis-aligned rectangles (no per-character shaping), so very skewed scans will have a text layer that is searchable but not pixel-perfectly aligned.

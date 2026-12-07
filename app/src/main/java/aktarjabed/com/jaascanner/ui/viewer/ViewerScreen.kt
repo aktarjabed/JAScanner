@@ -1,10 +1,16 @@
 package aktarjabed.com.jaascanner.ui.viewer
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +41,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,7 +71,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +86,7 @@ import aktarjabed.com.jaascanner.core.Formatters
 import aktarjabed.com.jaascanner.core.findActivity
 import aktarjabed.com.jaascanner.data.ShareHelper
 import aktarjabed.com.jaascanner.pdf.Bookmark
+import aktarjabed.com.jaascanner.pdf.MarkBox
 import aktarjabed.com.jaascanner.pdf.NoteInfo
 import aktarjabed.com.jaascanner.pdf.PdfFilePrintAdapter
 import aktarjabed.com.jaascanner.pdf.toUserMessage
@@ -119,6 +130,7 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
     var renameDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var marksDialog by remember { mutableStateOf(false) }
+    var commentDialog by remember { mutableStateOf(false) }
     var inputNonce by rememberSaveable { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     LaunchedEffect(pendingScroll) {
@@ -155,9 +167,15 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
         }
     }
 
-    BackHandler(enabled = searchOpen) {
-        searchOpen = false
-        vm.clearSearch()
+    BackHandler(enabled = state.selectMode || searchOpen) {
+        when {
+            state.selectedText.isNotEmpty() -> vm.clearTextSelection()
+            state.selectMode -> vm.setSelectMode(false)
+            searchOpen -> {
+                searchOpen = false
+                vm.clearSearch()
+            }
+        }
     }
 
     LaunchedEffect(state.searchMatches, state.searchIndex) {
@@ -185,6 +203,9 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                 title = { Text(document?.name ?: "Document", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     if (source != null) {
+                        TextButton(onClick = vm::toggleSelectMode) {
+                            Text(if (state.selectMode) "Done" else "Select")
+                        }
                         IconButton(onClick = {
                             searchOpen = !searchOpen
                             if (!searchOpen) vm.clearSearch()
@@ -256,45 +277,90 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
         },
         bottomBar = {
             if (source != null && document != null) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = false,
-                        onClick = { app.push(Screen.Pages(activeId)) },
-                        icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
-                        label = { Text("Pages") },
-                    )
-                    NavigationBarItem(
-                        selected = false,
-                        onClick = {
-                            vm.loadPanel()
-                            marksDialog = true
-                        },
-                        icon = { Icon(Icons.Filled.Star, contentDescription = null) },
-                        label = { Text("Marks") },
-                    )
-                    NavigationBarItem(
-                        selected = false,
-                        onClick = { app.push(Screen.Editor(activeId)) },
-                        icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                        label = { Text("Edit") },
-                    )
-                    NavigationBarItem(
-                        selected = false,
-                        onClick = { app.push(Screen.Ocr(activeId)) },
-                        icon = { Icon(Icons.Filled.Menu, contentDescription = null) },
-                        label = { Text("Text") },
-                    )
-                    NavigationBarItem(
-                        selected = false,
-                        onClick = { app.push(Screen.Reader(activeId)) },
-                        icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-                        label = { Text("Read") },
-                    )
+                if (state.selectedText.isNotEmpty()) {
+                    BottomAppBar(contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        TextButton(
+                            onClick = {
+                                copySelection(context, state.selectedText)
+                                container.messenger.post("Copied text.")
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Copy") }
+                        TextButton(
+                            onClick = vm::highlightSelection,
+                            enabled = !state.panelBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Highlight") }
+                        TextButton(
+                            onClick = {
+                                inputNonce++
+                                commentDialog = true
+                            },
+                            enabled = !state.panelBusy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Comment") }
+                        TextButton(
+                            onClick = vm::clearTextSelection,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Clear") }
+                    }
+                } else {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = { app.push(Screen.Pages(activeId)) },
+                            icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                            label = { Text("Pages") },
+                        )
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = {
+                                vm.loadPanel()
+                                marksDialog = true
+                            },
+                            icon = { Icon(Icons.Filled.Star, contentDescription = null) },
+                            label = { Text("Marks") },
+                        )
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = { app.push(Screen.Editor(activeId)) },
+                            icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            label = { Text("Edit") },
+                        )
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = { app.push(Screen.Ocr(activeId)) },
+                            icon = { Icon(Icons.Filled.Menu, contentDescription = null) },
+                            label = { Text("Text") },
+                        )
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = { app.push(Screen.Reader(activeId)) },
+                            icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                            label = { Text("Read") },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
+            if (state.selectMode && source != null) {
+                Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        if (state.selectedText.isEmpty()) {
+                            "Tap or drag on text to select. Two fingers zoom; drag empty space to scroll."
+                        } else {
+                            "Selected: \"${state.selectedText.replace('\n', ' ').take(90)}\""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+            }
             if (searchOpen && source != null) {
                 SearchBar(
                     query = state.searchQuery,
@@ -329,11 +395,14 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                                         zoom = next
                                     }
                                 }
-                                .doubleTapToZoom { point ->
-                                    val old = zoom
-                                    val next = if (old > 1.01f) 1f else 2f
-                                    pendingScroll = ((horizontal.value + point.x) * (next / old) - point.x).roundToInt()
-                                    zoom = next
+                                .let { base ->
+                                    if (state.selectMode) base
+                                    else base.doubleTapToZoom { point ->
+                                        val old = zoom
+                                        val next = if (old > 1.01f) 1f else 2f
+                                        pendingScroll = ((horizontal.value + point.x) * (next / old) - point.x).roundToInt()
+                                        zoom = next
+                                    }
                                 },
                         ) {
                             val pageWidth = maxWidth * zoom
@@ -345,7 +414,35 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     items(count = source.pageCount, key = { it }) { index ->
-                                        PageView(source = source, index = index, width = pageWidth, night = night)
+                                        LaunchedEffect(state.selectMode, activeId, index) {
+                                            if (state.selectMode) vm.preloadWords(index)
+                                        }
+                                        PageView(
+                                            source = source,
+                                            index = index,
+                                            width = pageWidth,
+                                            night = night,
+                                            overlay = {
+                                                val boxes = if (state.selectedPage == index) state.selectedBoxes else emptyList()
+                                                if (boxes.isNotEmpty()) {
+                                                    SelectionOverlay(boxes, Modifier.fillMaxSize())
+                                                }
+                                                if (state.selectMode) {
+                                                    Box(
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .textSelectGesture(
+                                                                pageIndex = index,
+                                                                selectKey = Pair(activeId, index),
+                                                                hasCachedWord = { u, v -> vm.cachedWordIndexAt(index, u, v) != null },
+                                                                onDragStart = { u, v -> vm.startWordDrag(index, u, v) },
+                                                                onDragMove = { u, v -> vm.updateWordDrag(index, u, v) },
+                                                                onTap = { u, v -> vm.tapSelectWord(index, u, v) },
+                                                            ),
+                                                    )
+                                                }
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -438,6 +535,17 @@ fun ViewerScreen(app: AppViewModel, documentId: Long) {
                 vm.delete { app.pop() }
             },
             onDismiss = { deleteDialog = false },
+        )
+    }
+    if (commentDialog && state.selectedText.isNotEmpty()) {
+        SelectionCommentDialog(
+            quote = state.selectedText,
+            dialogKey = Triple(activeId, state.selectedPage, inputNonce),
+            onConfirm = { text ->
+                commentDialog = false
+                vm.commentOnSelection(text)
+            },
+            onDismiss = { commentDialog = false },
         )
     }
     if (state.passwordRequired) {
@@ -617,4 +725,113 @@ private fun SearchBar(
             }
         }
     }
+}
+
+@Composable
+private fun SelectionOverlay(boxes: List<MarkBox>, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val highlight = Color(0xFF1976D2).copy(alpha = 0.28f)
+        for (box in boxes) {
+            drawRect(
+                color = highlight,
+                topLeft = Offset(box.u0 * size.width, box.v0 * size.height),
+                size = Size((box.u1 - box.u0) * size.width, (box.v1 - box.v0) * size.height),
+            )
+        }
+    }
+}
+
+private fun Modifier.textSelectGesture(
+    pageIndex: Int,
+    selectKey: Any,
+    hasCachedWord: (Float, Float) -> Boolean,
+    onDragStart: (Float, Float) -> Boolean,
+    onDragMove: (Float, Float) -> Unit,
+    onTap: (Float, Float) -> Unit,
+): Modifier = this.pointerInput(pageIndex, selectKey) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val w = size.width.toFloat().coerceAtLeast(1f)
+        val h = size.height.toFloat().coerceAtLeast(1f)
+        val startU = (down.position.x / w).coerceIn(0f, 1f)
+        val startV = (down.position.y / h).coerceIn(0f, 1f)
+        val startedOnWord = hasCachedWord(startU, startV)
+        val slop = viewConfiguration.touchSlop
+        var dragging = false
+        var multiTouch = false
+        var movedBeyondSlop = false
+        var lastPos = down.position
+
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.filter { it.pressed }
+            if (pressed.size >= 2) {
+                multiTouch = true
+                break
+            }
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            lastPos = change.position
+            if (!change.pressed) break
+            val dist = (change.position - down.position).getDistance()
+            if (dist > slop) movedBeyondSlop = true
+            if (startedOnWord && movedBeyondSlop && !dragging) {
+                dragging = onDragStart(startU, startV)
+            }
+            if (dragging) {
+                change.consume()
+                onDragMove(
+                    (change.position.x / w).coerceIn(0f, 1f),
+                    (change.position.y / h).coerceIn(0f, 1f),
+                )
+            }
+        }
+        if (!multiTouch && !dragging && !movedBeyondSlop) {
+            onTap(
+                (lastPos.x / w).coerceIn(0f, 1f),
+                (lastPos.y / h).coerceIn(0f, 1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionCommentDialog(
+    quote: String,
+    dialogKey: Any?,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var comment by rememberSaveable(dialogKey) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Comment on selection") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "\"${quote.replace('\n', ' ').take(120)}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it.take(aktarjabed.com.jaascanner.pdf.PdfNotes.MAX_TEXT) },
+                    label = { Text("Comment") },
+                    maxLines = 4,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(comment.trim()) }, enabled = comment.isNotBlank()) {
+                Text("Add")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+private fun copySelection(context: Context, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    manager.setPrimaryClip(ClipData.newPlainText("JAScanner selection", text))
 }
